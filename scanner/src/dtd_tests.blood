@@ -1,0 +1,64 @@
+namespace wayland.scanner
+
+/// What the DTD has against the file, one line for each thing.
+priv fn violations(file: str) -> str {
+    std.text.join(["${note.line}: ${note.text}" for note in Document.read(file).validate()], "\n")
+}
+
+test "a complete protocol is valid" {
+    assert violations("""
+        <protocol name='p'>
+          <copyright>c</copyright>
+          <description summary='s'/>
+          <interface name='i' version='1' frozen='true'>
+            <description summary='s'>text</description>
+            <request name='r' type='destructor' since='1' deprecated-since='2'>
+              <description summary='s'/>
+              <arg name='a' type='object' interface='i' allow-null='true' enum='e' summary='s'>
+                <description summary='s'/>
+              </arg>
+            </request>
+            <event name='e'/>
+            <enum name='e' since='1' bitfield='true'>
+              <entry name='n' value='1' summary='s' since='1' deprecated-since='2'>
+                <description summary='s'/>
+              </entry>
+            </enum>
+          </interface>
+        </protocol>
+        """) == ""
+}
+
+test "missing and unknown attributes are violations" {
+    assert violations("<protocol><interface name='i' version='1' color='red'><event name='e'/></interface></protocol>") == """
+        1: <protocol> needs the attribute "name"
+        1: <interface> has no attribute "color"
+        """
+}
+
+test "elements have to be in their place and order" {
+    assert violations("""
+        <protocol name='p'>
+          <interface name='i' version='1'>
+            <request name='r'>
+              <arg name='a' type='int'/>
+              <description summary='s'/>
+            </request>
+            <arg name='a' type='int'/>
+            <blink/>
+          </interface>
+        </protocol>
+        """) == """
+        3: <request> contains (arg,description), not (description?,arg*)
+        8: unknown element <blink>
+        2: <interface> contains (request,arg,blink), not (description?,(request|event|enum)+)
+        """
+}
+
+test "only some elements can hold text" {
+    assert violations("<protocol name='p'>text<interface name='i' version='1'><event name='e'/></interface></protocol>") == "1: <protocol> cannot contain text"
+}
+
+test "a protocol without interfaces is not valid" {
+    assert violations("<protocol name='p'/>") == "1: <protocol> contains (), not (copyright?,description?,interface+)"
+}

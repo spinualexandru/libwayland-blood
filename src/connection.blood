@@ -1,0 +1,238 @@
+// Port of wl_connection in libwayland's src/connection.c.
+namespace wayland
+
+/// `struct wl_connection`: a socket with buffers for the bytes and descriptors going each way.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Connection { pub at: u64 }
+
+priv const CONNECTION_SIZE: u64 = 352
+
+/// The most descriptors one `sendmsg` may carry, and the control message that carries them.
+priv const MAX_FDS_OUT: u64 = 28
+priv const CONTROL_SIZE: u64 = CMSG_HEADER + MAX_FDS_OUT * 4
+
+/// `EOVERFLOW`: more descriptors arrived than the buffer may hold.
+priv const EOVERFLOW: i32 = 75
+
+@inline(always) priv fn Connection.input(c: Connection) -> Ring { Ring { at: c.at } }
+@inline(always) priv fn Connection.output(c: Connection) -> Ring { Ring { at: c.at + 32 } }
+@inline(always) priv fn Connection.fds_in(c: Connection) -> Ring { Ring { at: c.at + 64 } }
+@inline(always) priv fn Connection.fds_out(c: Connection) -> Ring { Ring { at: c.at + 96 } }
+@inline(always) pub fn Connection.fd(c: Connection) -> i32 needs { std.Unsafe } { load(c.at, 128) }
+@inline(always) priv fn Connection.want_flush(c: Connection) -> bool needs { std.Unsafe } { load<i32>(c.at, 132) != 0 }
+/// Whether there is something to send with the next flush.
+@inline(always) pub fn Connection.set_want_flush(c: Connection, on: bool) needs { std.Unsafe } { store<i32>(c.at, 132, if on { 1 } else { 0 }) }
+// Room for the arguments of `sendmsg` and `recvmsg`, which C reads through pointers.
+@inline(always) priv fn Connection.iov(c: Connection) -> u64 { c.at + 136 }
+@inline(always) priv fn Connection.msg(c: Connection) -> MsgHdr { MsgHdr { at: c.at + 168 } }
+@inline(always) priv fn Connection.control(c: Connection) -> CMsg { CMsg { at: c.at + 224 } }
+
+/// Buffers for the socket `fd`, each limited to `max_buffer_size` bytes unless that is 0. A null
+/// connection means memory ran out.
+pub fn Connection.create(fd: i32, max_buffer_size: u64) -> Connection needs { std.Unsafe, C } {
+    let c = Connection { at: zalloc(CONNECTION_SIZE) }
+    if c.at == 0 { return c }
+    c.set_max_buffer_size(max_buffer_size)
+    store(c.at, 128, fd)
+    c
+}
+
+/// Limits every buffer to `size` bytes, rounded up to a power of two. 0 removes the limit.
+pub fn Connection.set_max_buffer_size(c: Connection, size: u64) needs { std.Unsafe, C } {
+    let bits = size_bits_for(size)
+    c.fds_in().limit(bits)
+    c.fds_out().limit(bits)
+    c.input().limit(bits)
+    c.output().limit(bits)
+}
+
+priv fn Ring.limit(r: Ring, bits: u32) needs { std.Unsafe, C } {
+    r.set_max_size_bits(bits)
+    let _ = r.reserve(0)
+}
+
+/// Frees the buffers, closes the descriptors still in them and returns the socket, which stays open.
+pub fn Connection.destroy(c: Connection) -> i32 needs { std.Unsafe, C } {
+    let fd = c.fd()
+    c.fds_out().close_fds(0)
+    c.fds_out().release()
+    c.output().release()
+    c.fds_in().close_fds(0)
+    c.fds_in().release()
+    c.input().release()
+    C.free(c.at)
+    fd
+}
+
+/// Closes the oldest received descriptors, at most `max` of them unless `max` is 0.
+pub fn Connection.close_fds_in(c: Connection, max: u64) needs { std.Unsafe, C } { c.fds_in().close_fds(max) }
+
+/// Copies the `size` oldest received bytes to `to` and leaves them in the buffer.
+pub fn Connection.peek(c: Connection, to: u64, size: u64) needs { std.Unsafe, C } { c.input().peek(to, size) }
+
+/// Drops the `size` oldest received bytes.
+@inline(always) pub fn Connection.consume(c: Connection, size: u64) needs { std.Unsafe } { c.input().consume(size) }
+
+/// How many received bytes are waiting.
+@inline(always) pub fn Connection.pending_input(c: Connection) -> u32 needs { std.Unsafe } { c.input().len().to_u32() }
+
+/// The first two words of a message.
+@derive(Copy)
+pub struct Header {
+    /// The object the message is from or for.
+    pub id: u32
+    pub opcode: u32
+    /// In bytes, with the header.
+    pub size: u32
+}
+
+/// The header of the oldest received message. At least 8 bytes must be waiting.
+@inline(always)
+pub fn Connection.header(c: Connection) -> Header needs { std.Unsafe, C } {
+    let words = c.iov()
+    c.peek(words, 8)
+    let word: u32 = load(words, 4)
+    Header { id: load(words, 0), opcode: word & 0xffff, size: word >> 16 }
+}
+
+/// Takes the oldest received descriptor, if there is one.
+@inline(always) pub fn Connection.take_fd(c: Connection) -> Option<i32> needs { std.Unsafe } { c.fds_in().take_fd() }
+
+/// Sends what is buffered and returns how many bytes went out. -1 sets `errno`; with `EAGAIN`,
+/// flush again once the socket is writable.
+pub fn Connection.flush(c: Connection) -> i32 needs { std.Unsafe, C } {
+    if !c.want_flush() { return 0 }
+
+    let output = c.output()
+    let start = output.tail()
+    while output.len() > 0 {
+        let control_len = c.build_control()
+        // Descriptors travel with at least one byte. While more than one batch is waiting, send
+        // them ahead of the data, so no message arrives before its descriptors.
+        let count: u64 = if control_len >= CONTROL_SIZE {
+            store(c.iov(), 0, output.front())
+            store<u64>(c.iov(), 8, 1)
+            1
+        } else {
+            output.get_iov(c.iov())
+        }
+
+        let msg = c.msg()
+        msg.set_name(0, 0)
+        msg.set_iov(c.iov(), count)
+        msg.set_control(if control_len > 0 { c.control().at } else { 0 }, control_len)
+        msg.set_flags(0)
+
+        let sent = C.sendmsg(c.fd(), msg, MSG_NOSIGNAL | MSG_DONTWAIT)
+        while sent == -1 && errno() == EINTR { sent = C.sendmsg(c.fd(), msg, MSG_NOSIGNAL | MSG_DONTWAIT) }
+        if sent == -1 { return -1 }
+
+        c.fds_out().close_fds(MAX_FDS_OUT)
+        output.consume(sent.to_u64())
+    }
+
+    c.set_want_flush(false)
+    (output.head() - start).to_i32()
+}
+
+/// Puts the next batch of descriptors into the control message and returns its length.
+priv fn Connection.build_control(c: Connection) -> u64 needs { std.Unsafe, C } {
+    let size = std.num.min(c.fds_out().len(), MAX_FDS_OUT * 4)
+    if size == 0 { return 0 }
+    c.control().set_rights(size)
+    c.fds_out().peek(c.control().data(), size)
+    CMSG_HEADER + size
+}
+
+/// Reads all the socket has, up to the buffer limit, and returns how many bytes are waiting.
+/// 0 means the other side hung up and nothing is left. -1 sets `errno`.
+pub fn Connection.read(c: Connection) -> i32 needs { std.Unsafe, C } {
+    let input = c.input()
+    loop {
+        let waiting = input.len().to_i32()
+        if input.is_full() { return waiting }
+        if !input.reserve(1) { return -1 }
+
+        let msg = c.msg()
+        msg.set_name(0, 0)
+        msg.set_iov(c.iov(), input.put_iov(c.iov()))
+        msg.set_control(c.control().at, CONTROL_SIZE)
+        msg.set_flags(0)
+
+        let got = recvmsg_cloexec(c.fd(), msg, MSG_DONTWAIT)
+        while got < 0 && errno() == EINTR { got = recvmsg_cloexec(c.fd(), msg, MSG_DONTWAIT) }
+        if got == 0 { return waiting }
+        if got < 0 { return if errno() == EAGAIN && waiting > 0 { waiting } else { -1 } }
+
+        if !c.take_control(msg) { return -1 }
+        input.produce(got.to_u64())
+    }
+}
+
+/// Moves received descriptors into their buffer. If they do not all fit, the rest are closed and
+/// the connection fails with `EOVERFLOW`.
+priv fn Connection.take_control(c: Connection, msg: MsgHdr) -> bool needs { std.Unsafe, C } {
+    let overflow = false
+    let control = msg.first_control()
+    while !control.is_null() {
+        if control.is_rights() {
+            let size = control.data_len()
+            if !c.fds_in().reserve(size) || overflow {
+                overflow = true
+                for i in 0..size / 4 { let _ = C.close(load(control.data(), i * 4)) }
+            } else {
+                c.fds_in().put(control.data(), size)
+            }
+        }
+        control = msg.next_control(control)
+    }
+    if overflow { set_errno(EOVERFLOW) }
+    !overflow
+}
+
+/// Buffers `size` bytes and marks the connection for the next flush. False sets `errno`.
+pub fn Connection.write(c: Connection, from: u64, size: u64) -> bool needs { std.Unsafe, C } {
+    if !c.queue(from, size) { return false }
+    c.set_want_flush(true)
+    true
+}
+
+/// Buffers `size` bytes without asking for a flush. False sets `errno`.
+pub fn Connection.queue(c: Connection, from: u64, size: u64) -> bool needs { std.Unsafe, C } {
+    if !c.reserve(size) { return false }
+    c.output().put(from, size)
+    true
+}
+
+/// Makes room for `size` more bytes to send. False sets `errno`.
+priv fn Connection.reserve(c: Connection, size: u64) -> bool needs { std.Unsafe, C } {
+    // Flush at the default size even if the buffer has grown, so a backlog does not add latency
+    // and the buffer gets the chance to shrink.
+    if c.output().len() + size > DEFAULT_BUFFER_SIZE && !c.push_out() { return false }
+    c.output().reserve(size)
+}
+
+/// Room for a message of `size` bytes, to be written there and handed to [[Connection.commit]].
+/// Nothing sets `errno`.
+pub fn Connection.message_room(c: Connection, size: u64) -> Option<Room> needs { std.Unsafe, C } {
+    if c.reserve(size) { .Some(c.output().room(size)) } else { .None }
+}
+
+/// Buffers the `size` bytes that were written to [[Connection.message_room]], without asking for a
+/// flush.
+pub fn Connection.commit(c: Connection, size: u64) needs { std.Unsafe } { c.output().produce(size) }
+
+/// Buffers a descriptor to send, which the connection then owns. False sets `errno`.
+pub fn Connection.put_fd(c: Connection, fd: i32) -> bool needs { std.Unsafe, C } {
+    if c.fds_out().len() >= MAX_FDS_OUT * 4 && !c.push_out() { return false }
+    if !c.fds_out().reserve(4) { return false }
+    c.fds_out().put_fd(fd)
+    true
+}
+
+/// Flushes to make room. A full socket is no error: the data stays buffered.
+priv fn Connection.push_out(c: Connection) -> bool needs { std.Unsafe, C } {
+    c.set_want_flush(true)
+    c.flush() >= 0 || errno() == EAGAIN
+}

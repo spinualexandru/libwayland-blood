@@ -1,0 +1,218 @@
+/// The `wayland-scanner` command: reads its arguments and files, and writes what the rest of the
+/// package makes of them.
+namespace wayland.scanner
+
+priv const USAGE: str = """
+usage: wayland-scanner [OPTION] [client-header|server-header|enum-header|private-code|public-code] [input_file output_file]
+       wayland-scanner [OPTION] [blood-client|blood-server] NAMESPACE [input_file output_file]
+
+Converts XML protocol descriptions supplied on stdin or input file to client
+headers, server headers, protocol marshalling code, or Blood code.
+
+Use "public-code" only if the marshalling code will be public - aka DSO will export it while other components will be using it.
+Using "private-code" is strongly recommended.
+
+options:
+    -h,  --help                  display this help and exit.
+    -v,  --version               print the wayland library version that
+                                 the scanner was built against.
+    -c,  --include-core-only     include the core version of the headers,
+                                 that is e.g. wayland-client-core.h instead
+                                 of wayland-client.h.
+    -s,  --strict                exit immediately with an error if DTD
+                                 verification fails.
+"""
+
+priv const DTD_WARNING: str = """
+*******************************************************
+*                                                     *
+* WARNING: XML failed validation against built-in DTD *
+*                                                     *
+*******************************************************
+"""
+
+/// The options by their long names, with the letters that stand for them.
+priv const LONG_OPTIONS: [(str, u32); 4] = [("help", 'h'), ("version", 'v'), ("include-core-only", 'c'), ("strict", 's')]
+
+/// What to write.
+priv enum Output {
+    Header { side: Side }
+    EnumHeader
+    Code { visibility: Visibility }
+    Bindings { side: Side, name_space: str }
+}
+
+priv struct Options {
+    help: bool
+    version: bool
+    core_only: bool
+    strict: bool
+    /// Everything that is not an option.
+    operands: Vec<str>
+}
+
+/// An option that does not exist.
+priv struct BadOption { text: str }
+
+/// Why the command failed, for the user to read.
+priv struct Failure { text: str }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } { run(std.os.args()) }
+
+/// Does what the arguments ask for and returns the exit status.
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let options = try { Options.read(args)? } catch {
+        BadOption { text } => {
+            std.sys.Stdio.eprintln("wayland-scanner: $text\n$USAGE")
+            return 1
+        },
+    }
+    if options.help || options.operands.len() > 0 && options.operands[0] == "help" {
+        std.sys.Stdio.eprintln(USAGE)
+        return 0
+    }
+    if options.version {
+        std.sys.Stdio.eprintln("wayland-scanner $VERSION")
+        return 0
+    }
+    let .Some(output) = options.output() else {
+        std.sys.Stdio.eprintln(USAGE)
+        return 1
+    }
+    if output is .Bindings { name_space, .. } && !is_namespace(name_space) {
+        std.sys.Stdio.eprintln("wayland-scanner: '$name_space' is not a namespace")
+        return 1
+    }
+    try {
+        options.run(output)?
+        0
+    } catch {
+        Failure { text } => {
+            std.sys.Stdio.eprintln(text)
+            1
+        },
+    }
+}
+
+/// Reads arguments as `getopt_long` does. Options can come after operands and share a dash, and
+/// long ones can be cut short.
+priv fn Options.read(args: Vec<str>) -> Options fails { BadOption } {
+    let o = Options { help: false, version: false, core_only: false, strict: false, operands: [] }
+    let only_operands = false
+    for arg in args {
+        if only_operands || arg == "-" || !arg.starts_with("-") {
+            o.operands.push(arg.clone())
+        } else if arg == "--" {
+            only_operands = true
+        } else if arg.starts_with("--") {
+            let letters = [option.1 for option in LONG_OPTIONS if option.0.starts_with(arg[2..])]
+            if letters.len() != 1 || !o.set(letters[0]) { fail BadOption { text: "unrecognized option '$arg'" } }
+        } else {
+            for letter in arg[1..].chars() {
+                if !o.set(letter) { fail BadOption { text: "invalid option -- '${std.text.from_scalar(letter)}'" } }
+            }
+        }
+    }
+    o
+}
+
+/// Turns on the option with this letter, if there is one.
+priv fn Options.set(mut o: Options, letter: u32) -> bool {
+    match letter {
+        'h' => o.help = true,
+        'v' => o.version = true,
+        'c' => o.core_only = true,
+        's' => o.strict = true,
+        _ => return false,
+    }
+    true
+}
+
+/// What the arguments ask for, if they are complete.
+priv fn Options.output(o: Options) -> Option<Output> {
+    let count = o.operands.len()
+    if count == 0 { return .None }
+    let output: Output = match o.operands[0] {
+        "client-header" => .Header(.Client),
+        "server-header" => .Header(.Server),
+        "enum-header" => .EnumHeader,
+        "private-code" => .Code(.Private),
+        "public-code" | "code" => .Code(.Public),
+        "blood-client" if count > 1 => .Bindings { side: .Client, name_space: o.operands[1].clone() },
+        "blood-server" if count > 1 => .Bindings { side: .Server, name_space: o.operands[1].clone() },
+        _ => return .None,
+    }
+    let expected: u64 = if output is .Bindings { 2 } else { 1 }
+    if count == expected || count == expected + 2 { .Some(output) } else { .None }
+}
+
+/// Whether Blood takes this as the name of a namespace: words with dots between them.
+priv fn is_namespace(text: str) -> bool {
+    !std.text.split(text, ".").any({ word =>
+        word.is_empty() || !std.text.is_ascii_alpha(word.byte(0)) || word.skip_bytes(0, { c => std.text.is_ascii_alnum(c) || c == '_' }) != word.len()
+    })
+}
+
+priv fn Options.run(o: Options, output: Output) needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    let from_file = o.operands.len() > 2
+    let files = o.operands.slice(o.operands.len() - (if from_file { 2 } else { 0 }), o.operands.len())
+    let name = if from_file { files[0].clone() } else { "<stdin>" }
+    let input = std.bytes.Bytes.new()
+    try {
+        if from_file {
+            std.sys.Fs.read_into(name, mut input)?
+        } else {
+            while std.sys.Stdio.read_in(mut input)? > 0 {}
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail Failure { text: "Could not open input file: ${kind.message()}" },
+    }
+
+    let document = Document.read(input)
+    if document.problem.is_none() {
+        let notes = document.validate()
+        warn(name, notes)
+        if notes.len() > 0 {
+            std.sys.Stdio.eprintln(DTD_WARNING)
+            if o.strict { fail Failure { text: "wayland-scanner: $name is not valid" } }
+        }
+    }
+
+    let notes: Vec<Note> = []
+    let text = try { generate(move document, output, o.core_only, mut notes)? } catch {
+        problem => {
+            warn(name, notes)
+            fail Failure { text: problem.describe(name) }
+        },
+    }
+    warn(name, notes)
+    if o.operands[0] == "code" {
+        std.sys.Stdio.eprintln("Using \"code\" is deprecated - use private-code or public-code.\nSee the help page for details.")
+    }
+
+    try {
+        if from_file {
+            let file = std.sys.Fs.open(files[1], .Truncate)?
+            defer std.sys.Fs.close_quiet(move file)
+            std.sys.Fs.write_all(file, text)?
+        } else {
+            std.sys.Stdio.write_out(text)?
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail Failure { text: "Could not write output file: ${kind.message()}" },
+    }
+}
+
+priv fn warn(file: str, notes: Vec<Note>) needs { std.sys.Stdio } {
+    for note in notes { std.sys.Stdio.eprintln("$file:${note.line}: warning: ${note.text}") }
+}
+
+priv fn generate(move document: Document, output: Output, core_only: bool, mut notes: Vec<Note>) -> str fails { Problem } {
+    let protocol = Protocol.read(move document, mut notes)?
+    match output {
+        .Header(side) => protocol.header(side, core_only, mut notes),
+        .EnumHeader => protocol.enum_header(),
+        .Code(visibility) => protocol.code(visibility),
+        .Bindings { side, name_space } => protocol.bindings(side, name_space),
+    }
+}

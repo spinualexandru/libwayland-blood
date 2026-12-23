@@ -1,0 +1,166 @@
+// Port of libwayland's cursor/xcursor.c: the Xcursor file format, and where themes are.
+//
+// A cursor file holds one picture for each size it comes in, or several if the cursor is animated.
+// Its numbers are 32 bits wide and little-endian:
+//
+//   header     "Xcur", size of the header, version, number of contents entries
+//   contents   for each chunk: type, subtype, position in the file
+//   picture    size of the chunk's header, type, subtype, version, width, height, hotspot x and y,
+//              delay, then the pixels
+//
+// The subtype of a picture is its nominal size, which themes choose freely.
+namespace wayland.cursor
+
+/// One picture of a cursor.
+pub struct Frame {
+    pub width: u32
+    pub height: u32
+    /// The spot of the picture that points.
+    pub hotspot_x: u32
+    pub hotspot_y: u32
+    /// For how many milliseconds an animated cursor shows the picture.
+    pub delay: u32
+    /// Four bytes for each pixel, row by row: blue, green, red, alpha. Colors are premultiplied.
+    pub pixels: Vec<u8>
+}
+
+/// A cursor file that is damaged or has no pictures.
+@derive(Copy)
+pub struct BadCursor {}
+
+/// "Xcur".
+priv const MAGIC: u32 = 0x7275_6358
+priv const HEADER_SIZE: u64 = 16
+priv const ENTRY_SIZE: u64 = 12
+priv const MAX_ENTRIES: u32 = 0x1_0000
+/// The chunk type of a picture.
+priv const PICTURE: u32 = 0xfffd_0002
+priv const PICTURE_HEADER_SIZE: u64 = 36
+priv const MAX_SIDE: u32 = 0x7fff
+
+/// The pictures in the cursor file at `path` whose nominal size is closest to `size`. They are the
+/// steps of an animation if there are several.
+pub fn read_cursor(path: str, size: u32) -> Vec<Frame> needs { std.sys.Fs } fails { std.sys.IoError, BadCursor } {
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    let header = std.sys.Fs.read_exact_at(file, 0, HEADER_SIZE)?
+    let contents_at = std.bytes.load_u32_le(header, 4).to_u64()
+    let entries = std.bytes.load_u32_le(header, 12)
+    if std.bytes.load_u32_le(header, 0) != MAGIC || contents_at < HEADER_SIZE || entries > MAX_ENTRIES { fail BadCursor {} }
+    let contents = std.sys.Fs.read_exact_at(file, contents_at, entries.to_u64() * ENTRY_SIZE)?
+
+    let best = best_size(contents, size)
+    if best == 0 { fail BadCursor {} }
+    let end = std.sys.Fs.size(file)?
+    let frames: Vec<Frame> = []
+    for i in 0..entries.to_u64() {
+        let entry = i * ENTRY_SIZE
+        if std.bytes.load_u32_le(contents, entry) != PICTURE || std.bytes.load_u32_le(contents, entry + 4) != best { continue }
+        frames.push(read_frame(file, std.bytes.load_u32_le(contents, entry + 8).to_u64(), end, best)?)
+    }
+    frames
+}
+
+/// The nominal size closest to `size` among the pictures in `contents`, or 0 if there are none. The
+/// first of two equally close ones wins.
+priv fn best_size(contents: [u8], size: u32) -> u32 {
+    let best: u32 = 0
+    for i in 0..contents.len() / ENTRY_SIZE {
+        if std.bytes.load_u32_le(contents, i * ENTRY_SIZE) != PICTURE { continue }
+        let this = std.bytes.load_u32_le(contents, i * ENTRY_SIZE + 4)
+        if best == 0 || distance(this, size) < distance(best, size) { best = this }
+    }
+    best
+}
+
+priv fn distance(a: u32, b: u32) -> u32 { if a > b { a - b } else { b - a } }
+
+/// The picture of nominal size `size` at `at` in a file of `end` bytes.
+priv fn read_frame(file: std.os.Fd, at: u64, end: u64, size: u32) -> Frame needs { std.sys.Fs } fails { std.sys.IoError, BadCursor } {
+    let header = std.sys.Fs.read_exact_at(file, at, PICTURE_HEADER_SIZE)?
+    if std.bytes.load_u32_le(header, 4) != PICTURE || std.bytes.load_u32_le(header, 8) != size { fail BadCursor {} }
+    let width = std.bytes.load_u32_le(header, 16)
+    let height = std.bytes.load_u32_le(header, 20)
+    let hotspot_x = std.bytes.load_u32_le(header, 24)
+    let hotspot_y = std.bytes.load_u32_le(header, 28)
+    if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE { fail BadCursor {} }
+    if hotspot_x > width || hotspot_y > height { fail BadCursor {} }
+
+    let pixels_at = at + PICTURE_HEADER_SIZE
+    let len = width.to_u64() * height.to_u64() * 4
+    // A damaged header can ask for 4 GB, so look at what is there before making room for it.
+    if len > end || pixels_at > end - len { fail BadCursor {} }
+    Frame { width, height, hotspot_x, hotspot_y, delay: std.bytes.load_u32_le(header, 32), pixels: std.sys.Fs.read_exact_at(file, pixels_at, len)? }
+}
+
+/// The directory of icons that comes with the library, which is searched last.
+pub const ICON_DIR: str = "/usr/local/share/icons"
+
+/// The directories that cursor themes are in. `XCURSOR_PATH` can name others, separated by colons.
+priv fn theme_dirs(icon_dir: str) -> Vec<str> needs { std.sys.Env } {
+    let path = std.sys.Env.var("XCURSOR_PATH") ?? default_path(icon_dir)
+    let home = std.sys.Env.var("HOME")
+    let dirs: Vec<str> = []
+    for dir in std.text.split_views(path, ":") {
+        let below_home = std.text.strip_prefix(dir, "~") catch { std.NotFound {} => {
+            dirs.push(dir.to_owned())
+            continue
+        } }
+        if home is .Some(h) { dirs.push("$h/${below_home[below_home.skip_bytes(0, { c => c == '/' })..]}") }
+    }
+    dirs
+}
+
+priv fn default_path(icon_dir: str) -> str needs { std.sys.Env } {
+    let data = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    if !data.starts_with("/") { data = "~/.local/share" }
+    "$data/icons:~/.icons:/usr/share/icons:/usr/share/pixmaps:~/.cursors:/usr/share/cursors/xorg-x11:$icon_dir"
+}
+
+/// A cursor of a theme: what it is called, and the file it is in.
+pub struct CursorFile {
+    pub name: str
+    pub path: str
+}
+
+/// The cursors of `theme`, followed by those of the themes it inherits from. The first file with a
+/// name that can be read is the one to use.
+pub fn find_cursors(theme: str, icon_dir: str = ICON_DIR) -> Vec<CursorFile> needs { std.sys.Env, std.sys.Fs } {
+    let dirs = theme_dirs(icon_dir)
+    let found: Vec<CursorFile> = []
+    let seen: Vec<str> = []
+    let next: Vec<str> = [theme.clone()]
+    while next.try_pop() is .Some(name) {
+        if seen.contains(name) { continue }
+        let parents: Option<Vec<str>> = .None
+        for dir in dirs {
+            add_cursors("$dir/$name/cursors", mut found)
+            if parents is .None { parents = inherited("$dir/$name/index.theme") }
+        }
+        // The last one goes in first, because `next` is a stack.
+        let inherits = parents ?? []
+        while inherits.try_pop() is .Some(parent) { next.push(parent) }
+        seen.push(name)
+    }
+    found
+}
+
+/// Appends the files in the directory `dir`, if there is one.
+priv fn add_cursors(dir: str, mut found: Vec<CursorFile>) needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        if e.kind is .File | .Symlink { found.push(CursorFile { name: e.name.clone(), path: "$dir/${e.name}" }) }
+    }
+}
+
+/// The themes that the theme description at `path` inherits from. `.None` if it says nothing about
+/// that or is missing.
+priv fn inherited(path: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let text = try { std.text.from_utf8_lossy(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => return .None }
+    for line in std.text.lines_views(text) {
+        let key = std.text.split_once(line, "=") catch { std.NotFound {} => continue }
+        if key.before.trim_end() != "Inherits" { continue }
+        return .Some(key.after.replace(",", " ").replace(";", " ").replace(":", " ").split_whitespace())
+    }
+    .None
+}

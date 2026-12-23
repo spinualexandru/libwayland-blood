@@ -1,0 +1,8 @@
+/// The C ABI of libwayland-cursor. This is a package of its own so that the client library's
+/// functions are not in it: a program has one libwayland-client, and that keeps all the proxies.
+Package {
+    name: "wayland.cabi.cursor"
+    src: "src"
+    deps: [Dep { name: "wayland", source: .Path { path: "../.." }, allow_ffi: true }]
+    ffi: Ffi { symbols: ["wl_*"] }
+}

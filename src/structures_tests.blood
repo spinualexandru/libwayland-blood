@@ -1,0 +1,144 @@
+namespace wayland
+
+test "a list keeps its order through inserts and removals" {
+    provide { std.Unsafe, C } {
+        let memory = zalloc(6 * 16)
+        let list = List { at: memory }
+        let other = List { at: memory + 16 }
+        list.init()
+        other.init()
+        assert list.is_empty() && list.len() == 0
+        for i in 2..6u64 { (if i < 4 { list } else { other }).insert(List { at: memory + i * 16 }) }
+        // Each one went in front of those before it.
+        assert list.next().at == memory + 48 && list.prev().at == memory + 32
+        list.insert_list(other)
+        assert list.len() == 4 && list.next().at == memory + 80
+        List { at: memory + 48 }.remove()
+        assert list.len() == 3
+        // The removed one points nowhere.
+        assert List { at: memory + 48 }.next().at == 0
+        C.free(memory)
+    }
+}
+
+test "an array grows and copies" {
+    provide { std.Unsafe, C } {
+        let memory = zalloc(48)
+        let a = Array { at: memory }
+        let b = Array { at: memory + 24 }
+        a.init()
+        b.init()
+        assert a.bytes().is_empty()
+        for i in 0..100u64 { store(a.add(8), 0, i) }
+        assert a.size() == 800 && a.alloc() >= 800
+        assert b.copy_from(a) && b.size() == 800 && b.data() != a.data()
+        assert load<u64>(b.data(), 99 * 8) == 99
+        assert b.bytes().len() == 800 && b.bytes()[8] == 1
+        a.release()
+        b.release()
+        C.free(memory)
+    }
+}
+
+test "each side of a connection numbers its own objects" {
+    provide { std.Unsafe, C } {
+        for (side, first) in [(CLIENT_SIDE, 0u32), (SERVER_SIDE, SERVER_ID_START)] {
+            let m = ObjectMap { at: zalloc(56) }
+            m.init(side)
+            for i in 0..4u32 { assert m.insert_new(0, 0x100 + i.to_u64() * 8) == first + i }
+            // Numbers are used again, the last one freed first.
+            m.remove(first + 1)
+            m.remove(first + 2)
+            assert m.lookup(first + 1) == 0 && m.lookup(first + 3) == 0x118
+            assert m.insert_new(1, 0x200) == first + 2 && m.insert_new(0, 0x208) == first + 1 && m.insert_new(0, 0x210) == first + 4
+            assert m.lookup_flags(first + 2) == 1 && m.lookup(first + 2) == 0x200
+
+            // The other side has to count up.
+            let theirs = SERVER_ID_START - first
+            assert m.reserve_new(theirs) && m.insert_at(0, theirs, 0x300) && !m.insert_at(0, theirs + 2, 0x308)
+            assert errno() == EINVAL
+            // This number is taken, and this one is not theirs to give.
+            assert !m.reserve_new(theirs) && !m.reserve_new(first + 5)
+
+            let seen: Vec<u64> = []
+            m.for_each { entry =>
+                seen.push(entry.data)
+                seen.len() < 6
+            }
+            seen.sort()
+            assert seen == [0x100, 0x118, 0x200, 0x208, 0x210, 0x300]
+            m.release()
+            C.free(m.at)
+        }
+    }
+}
+
+test "a ring wraps around, grows, and has a limit" {
+    provide { std.Unsafe, C } {
+        let ring = Ring { at: zalloc(32) }
+        let block = zalloc(3000)
+        let copy = zalloc(3000)
+        ring.set_max_size_bits(13)
+        // Five times 3000 bytes go around 4096 bytes of storage more than three times.
+        for n in 0..5u8 {
+            let _ = C.memset(block, n.to_i32(), 3000)
+            assert ring.reserve(3000)
+            ring.put(block, 3000)
+            assert ring.len() == 3000 && load<u8>(ring.front(), 0) == n
+            ring.peek(copy, 3000)
+            assert [load<u8>(copy, i) for i in 0..3000u64].count({ byte => byte == n }) == 3000
+            ring.consume(3000)
+        }
+        for _ in 0..2 {
+            assert ring.reserve(3000)
+            ring.put(block, 3000)
+        }
+        assert !ring.reserve(3000) && errno() == E2BIG && ring.len() == 6000
+        ring.release()
+        C.free(ring.at)
+        C.free(block)
+        C.free(copy)
+    }
+}
+
+/// The bytes that wait in the ring.
+priv fn held(ring: Ring) -> Vec<u8> needs { std.Unsafe, C } {
+    let copy = zalloc(ring.len())
+    ring.peek(copy, ring.len())
+    let bytes = [load<u8>(copy, i) for i in 0..ring.len()]
+    C.free(copy)
+    bytes
+}
+
+test "a message is written right into a ring, around its end" {
+    provide { std.Unsafe, C } {
+        let ring = Ring { at: zalloc(32) }
+        let block = zalloc(4096)
+        for i in 0..4096u64 { store(block, i, i.to_u8()) }
+        assert ring.reserve(4088)
+        ring.put(block, 4088)
+        // The socket took all but three bytes, and eight more fit in front of the end.
+        ring.consume(4085)
+        let room = ring.room(20)
+        assert room.put(7) && room.put_bytes(block + 1, 9) && room.put(8)
+        assert !room.put(9) && !room.put_bytes(block, 1) && room.put_bytes(block, 0)
+        ring.produce(20)
+        let expected: Vec<u8> = [0xF5, 0xF6, 0xF7, 7, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 0, 0, 8, 0, 0, 0]
+        assert held(ring) == expected
+
+        // A larger ring holds the same, and the next message can follow.
+        assert ring.reserve(5000) && held(ring) == expected
+        let next = ring.room(8)
+        assert next.put(1) && next.put_bytes(block + 2, 3)
+        ring.produce(8)
+        let more: Vec<u8> = [1, 0, 0, 0, 2, 3, 4, 0]
+        expected.append_copy(more)
+        assert held(ring) == expected
+        // And so does a smaller one.
+        ring.consume(6)
+        assert ring.reserve(0) && held(ring) == expected[6..].to_vec()
+        ring.release()
+        C.free(ring.at)
+        C.free(block)
+    }
+}

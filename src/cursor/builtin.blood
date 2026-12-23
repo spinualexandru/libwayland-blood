@@ -1,0 +1,324 @@
+// Port of libwayland's cursor/cursor-data.h: cursors for a system without any cursor theme.
+namespace wayland.cursor
+
+/// A cursor drawn in text: `X` is black, `o` white and `.` transparent.
+priv struct Drawing {
+    /// Its X11 name, and the one from the freedesktop.org cursor specification.
+    names: [str; 2]
+    hotspot_x: u32
+    hotspot_y: u32
+    rows: str
+}
+
+priv fn draw(d: Drawing) -> Frame {
+    let rows = std.text.lines(d.rows)
+    let pixels: Vec<u8> = []
+    for c in std.text.join(rows, "").chars() {
+        pixels.push_u32_le(match c {
+            'X' => 0xff00_0000
+            'o' => 0xffff_ffff
+            _ => 0
+        })
+    }
+    Frame { width: rows[0].len().to_u32(), height: rows.len().to_u32(), hotspot_x: d.hotspot_x, hotspot_y: d.hotspot_y, delay: 0, pixels }
+}
+
+priv const DRAWINGS: [Drawing; 13] = [
+    Drawing {
+        names: ["bottom_left_corner", "sw-resize"]
+        hotspot_x: 1
+        hotspot_y: 14
+        rows: """
+            oooo............
+            oXXo............
+            oXXo.ooo....oo..
+            oXXo.oXo...oXo..
+            oXXo.oXo..oXo...
+            oXXo.oXo.oXo....
+            oXXo.oXooXo.....
+            oXXo.oXoXo......
+            oXXo.oXXoooooo..
+            oXXo.oXXXXXXXo..
+            oXXo.ooooooooo..
+            oXXo............
+            oXXooooooooooooo
+            oXXXXXXXXXXXXXXo
+            oXXXXXXXXXXXXXXo
+            oooooooooooooooo
+            """
+    }
+    Drawing {
+        names: ["bottom_right_corner", "se-resize"]
+        hotspot_x: 14
+        hotspot_y: 14
+        rows: """
+            ............oooo
+            ............oXXo
+            ..oo....ooo.oXXo
+            ..oXo...oXo.oXXo
+            ...oXo..oXo.oXXo
+            ....oXo.oXo.oXXo
+            .....oXooXo.oXXo
+            ......oXoXo.oXXo
+            ..ooooooXXo.oXXo
+            ..oXXXXXXXo.oXXo
+            ..ooooooooo.oXXo
+            ............oXXo
+            oooooooooooooXXo
+            oXXXXXXXXXXXXXXo
+            oXXXXXXXXXXXXXXo
+            oooooooooooooooo
+            """
+    }
+    Drawing {
+        names: ["bottom_side", "s-resize"]
+        hotspot_x: 7
+        hotspot_y: 14
+        rows: """
+            ......ooo......
+            ......oXo......
+            ......oXo......
+            ......oXo......
+            ......oXo......
+            ......oXo......
+            ..oo..oXo..oo..
+            ..oXo.oXo.oXo..
+            ...oXooXooXo...
+            ....oXoXoXo....
+            .....oXXXo.....
+            ......oXo......
+            ooooooooooooooo
+            oXXXXXXXXXXXXXo
+            oXXXXXXXXXXXXXo
+            ooooooooooooooo
+            """
+    }
+    Drawing {
+        names: ["grabbing", "all-scroll"]
+        hotspot_x: 8
+        hotspot_y: 8
+        rows: """
+            ......oooo......
+            ......oXXoo.....
+            .....oXXXXo.....
+            ....oXXXXXXo....
+            ...o.ooXXoo.o...
+            ..oXo.oXXo.oXo..
+            ooXXoooXXoooXXoo
+            oXXXXXXXXXXXXXXo
+            oXXXXXXXXXXXXXXo
+            ooXXoooXXoooXXoo
+            ..oXo.oXXo.oXo..
+            ...o.ooXXoo.o...
+            ....oXXXXXXo....
+            .....oXXXXo.....
+            ......oXXo......
+            ......oooo......
+            """
+    }
+    Drawing {
+        names: ["left_ptr", "default"]
+        hotspot_x: 1
+        hotspot_y: 1
+        rows: """
+            oo........
+            oXo.......
+            oXXo......
+            oXXXo.....
+            oXXXXo....
+            oXXXXXo...
+            oXXXXXXo..
+            oXXXXXXXo.
+            oXXXXXXXXo
+            oXXXXXoooo
+            oXXoXXo...
+            oXo.oXXo..
+            oo..oXXo..
+            .....oXXo.
+            .....oXXo.
+            ......oo..
+            """
+    }
+    Drawing {
+        names: ["left_side", "w-resize"]
+        hotspot_x: 1
+        hotspot_y: 7
+        rows: """
+            oooo............
+            oXXo............
+            oXXo....oo......
+            oXXo...oXo......
+            oXXo..oXo.......
+            oXXo.oXo........
+            oXXooXoooooooooo
+            oXXoXXXXXXXXXXXo
+            oXXooXoooooooooo
+            oXXo.oXo........
+            oXXo..oXo.......
+            oXXo...oXo......
+            oXXo....oo......
+            oXXo............
+            oooo............
+            """
+    }
+    Drawing {
+        names: ["right_side", "e-resize"]
+        hotspot_x: 14
+        hotspot_y: 7
+        rows: """
+            ............oooo
+            ............oXXo
+            ......oo....oXXo
+            ......oXo...oXXo
+            .......oXo..oXXo
+            ........oXo.oXXo
+            ooooooooooXooXXo
+            oXXXXXXXXXXXoXXo
+            ooooooooooXooXXo
+            ........oXo.oXXo
+            .......oXo..oXXo
+            ......oXo...oXXo
+            ......oo....oXXo
+            ............oXXo
+            ............oooo
+            """
+    }
+    Drawing {
+        names: ["top_left_corner", "nw-resize"]
+        hotspot_x: 1
+        hotspot_y: 1
+        rows: """
+            oooooooooooooooo
+            oXXXXXXXXXXXXXXo
+            oXXXXXXXXXXXXXXo
+            oXXooooooooooooo
+            oXXo............
+            oXXo.ooooooooo..
+            oXXo.oXXXXXXXo..
+            oXXo.oXXoooooo..
+            oXXo.oXoXo......
+            oXXo.oXooXo.....
+            oXXo.oXo.oXo....
+            oXXo.oXo..oXo...
+            oXXo.oXo...oXo..
+            oXXo.ooo....oo..
+            oXXo............
+            oooo............
+            """
+    }
+    Drawing {
+        names: ["top_right_corner", "ne-resize"]
+        hotspot_x: 14
+        hotspot_y: 1
+        rows: """
+            oooooooooooooooo
+            oXXXXXXXXXXXXXXo
+            oXXXXXXXXXXXXXXo
+            oooooooooooooXXo
+            ............oXXo
+            ..ooooooooo.oXXo
+            ..oXXXXXXXo.oXXo
+            ..ooooooXXo.oXXo
+            ......oXoXo.oXXo
+            .....oXooXo.oXXo
+            ....oXo.oXo.oXXo
+            ...oXo..oXo.oXXo
+            ..oXo...oXo.oXXo
+            ..oo....ooo.oXXo
+            ............oXXo
+            ............oooo
+            """
+    }
+    Drawing {
+        names: ["top_side", "n-resize"]
+        hotspot_x: 7
+        hotspot_y: 1
+        rows: """
+            ooooooooooooooo
+            oXXXXXXXXXXXXXo
+            oXXXXXXXXXXXXXo
+            ooooooooooooooo
+            ......oXo......
+            .....oXXXo.....
+            ....oXoXoXo....
+            ...oXooXooXo...
+            ..oXo.oXo.oXo..
+            ..oo..oXo..oo..
+            ......oXo......
+            ......oXo......
+            ......oXo......
+            ......oXo......
+            ......oXo......
+            ......ooo......
+            """
+    }
+    Drawing {
+        names: ["xterm", "text"]
+        hotspot_x: 4
+        hotspot_y: 8
+        rows: """
+            oooo.oooo
+            oXXXoXXXo
+            oooXXXooo
+            ..ooXoo..
+            ...oXo...
+            ...oXo...
+            ...oXo...
+            ...oXo...
+            ...oXo...
+            ...oXo...
+            ...oXo...
+            ...oXo...
+            ..ooXoo..
+            oooXXXooo
+            oXXXoXXXo
+            oooo.oooo
+            """
+    }
+    Drawing {
+        names: ["hand1", "pointer"]
+        hotspot_x: 12
+        hotspot_y: 0
+        rows: """
+            ..........oXX
+            ........oXXXX
+            ......oXXXXo.
+            .....oXXXXo..
+            ....oXXXXo...
+            ...oXXXXXXo..
+            .ooXXXXXXXXo.
+            oXoXXXXXXXoo.
+            XXXXXXXXXXXo.
+            XoXXXXXXXXXo.
+            ooooXXXXXXo..
+            ooooXXXXXo...
+            XooXoXooo....
+            XXoooXo......
+            oXXoXo.......
+            .oXXo........
+            """
+    }
+    Drawing {
+        names: ["watch", "wait"]
+        hotspot_x: 15
+        hotspot_y: 9
+        rows: """
+            ..oXXXXXXXXo....
+            ..oXXXXXXXXo....
+            ..oXXXXXXXXo....
+            .oXXXXXXXXXXo...
+            oXXooooXoooXXo..
+            XXoooooXooooXXoo
+            XooooooXoooooXXX
+            XoooooXXXooooXXX
+            XoooooXXXooooXXX
+            XooooXoooooooXXX
+            XXooXoooooooXXoo
+            oXXooooooooXXo..
+            .oXXXXXXXXXXo...
+            ..oXXXXXXXXo....
+            ..oXXXXXXXXo....
+            ..oXXXXXXXXo....
+            """
+    }
+]

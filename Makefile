@@ -1,0 +1,178 @@
+# Builds the C-compatible libraries and wayland-scanner, and checks them against
+# upstream. Blood programs need none of this: they depend on the packages.
+#
+#   make            the libraries, the scanner and the headers, in build/
+#   make install    puts those where C programs find them, under $(PREFIX)
+#   make examples   the example programs, in build/examples/
+#   make test       every test; needs an upstream checkout in $(UPSTREAM)
+#   make protocol   writes the generated code that is in the repository again
+
+UPSTREAM ?= ../libwayland
+BLOOD ?= blood
+OBJCOPY ?= objcopy
+NM ?= nm
+
+PREFIX ?= /usr/local
+LIBDIR ?= $(PREFIX)/lib
+# Where libwayland-cursor looks for themes last.
+ICONDIR ?= $(PREFIX)/share/icons
+
+B := build
+GEN := $B/gen
+
+# Builds take turns: two at once in one workspace can cancel each other.
+BLOOD_BUILD = flock $B/.blood-lock $(BLOOD) build
+
+.PHONY: all clean
+all: libraries scanner headers
+
+clean:
+	rm -rf $B
+
+## The scanner
+
+SCANNER := $B/bin/wayland-scanner
+
+.PHONY: scanner headers protocol
+scanner: $(SCANNER)
+
+$(SCANNER): workspace.blood package.lock scanner/package.blood $(wildcard scanner/src/*.blood)
+	@mkdir -p $(@D)
+	$(BLOOD_BUILD) wayland.scanner.main -o $@
+
+headers: $(GEN)/wayland-client-protocol.h $(GEN)/wayland-server-protocol.h
+
+$(GEN)/wayland-%-protocol.h: protocol/wayland.xml $(SCANNER)
+	@mkdir -p $(@D)
+	$(SCANNER) -s $*-header $< $@
+
+# What the scanner writes for the packages is in the repository, so that Blood
+# programs can use them without running it. $1 is the folder to put it in.
+define write_protocol
+$(SCANNER) -s public-code protocol/wayland.xml $1/native/wayland-protocol.c
+$(SCANNER) -s blood-client wayland.client protocol/wayland.xml $1/src/client/protocol.blood
+$(SCANNER) -s blood-server wayland.server protocol/wayland.xml $1/src/server/protocol.blood
+$(SCANNER) -s blood-client wayland.examples.client $(XDG_SHELL) $1/examples/src/xdg_shell_client.blood
+$(SCANNER) -s blood-server wayland.examples.server $(XDG_SHELL) $1/examples/src/xdg_shell_server.blood
+endef
+
+XDG_SHELL := examples/protocol/xdg-shell.xml
+
+protocol: $(SCANNER)
+	$(call write_protocol,.)
+
+## The libraries
+
+# The version upstream gives its libraries for the release this is a port of.
+LIB_VERSION := 26.90
+CLIENT := $B/lib/libwayland-client.so.0.$(LIB_VERSION)
+SERVER := $B/lib/libwayland-server.so.0.$(LIB_VERSION)
+CURSOR := $B/lib/libwayland-cursor.so.0.$(LIB_VERSION)
+EGL := $B/lib/libwayland-egl.so.1.$(LIB_VERSION)
+LIBRARIES := $(CLIENT) $(SERVER) $(CURSOR) $(EGL)
+# The names that programs look for, and the names for the linker.
+SONAMES := $(basename $(basename $(LIBRARIES)))
+LINK_NAMES := $(basename $(SONAMES))
+
+.PHONY: libraries
+libraries: $(LIBRARIES)
+
+CORE_SOURCES := workspace.blood package.blood $(wildcard native/*.c) \
+	$(filter-out %_tests.blood,$(wildcard src/*.blood src/*/*.blood))
+
+# One archive holds the C entry points of three libraries. The fourth calls the
+# client library instead of containing it.
+$B/libwayland.a: $(CORE_SOURCES) cabi/package.blood $(wildcard cabi/src/*.blood cabi/native/*varargs*)
+	@mkdir -p $(@D)
+	$(BLOOD_BUILD) wayland.cabi --emit staticlib -o $@
+
+$B/libwayland-cursor.a: $(CORE_SOURCES) cabi/cursor/package.blood $(wildcard cabi/cursor/src/*.blood)
+	@mkdir -p $(@D)
+	$(BLOOD_BUILD) wayland.cabi.cursor --emit staticlib -o $@
+
+# After a failed check, a call of the cursor library returns. Anywhere else the
+# program ends.
+$B/trap.o $B/cursor-trap.o: cabi/native/trap.c
+	@mkdir -p $(@D)
+	$(CC) -O2 -g -fPIC -Wall -Wextra $(TRAP_FLAGS) -c $< -o $@
+
+$B/cursor-trap.o: TRAP_FLAGS := -DTRAPS_RETURN
+
+$B/icon-dir.o: cabi/cursor/native/icon-dir.c $B/icon-dir
+	$(CC) -O2 -g -fPIC -Wall -Wextra -DICONDIR='"$(ICONDIR)"' -c $< -o $@
+
+# Holds the setting, and only changes with it.
+$B/icon-dir: FORCE
+	@mkdir -p $(@D)
+	@echo '$(ICONDIR)' | cmp -s - $@ || echo '$(ICONDIR)' > $@
+
+.PHONY: FORCE
+FORCE:
+
+$(CLIENT): cabi/client.map $B/libwayland.a $B/trap.o
+$(SERVER): cabi/server.map $B/libwayland.a $B/trap.o
+$(EGL): cabi/egl.map $B/libwayland.a $B/trap.o
+$(CURSOR): cabi/cursor.map $B/libwayland-cursor.a $B/cursor-trap.o $B/icon-dir.o $(CLIENT)
+
+SYSTEM_LIBS := -lpthread -lm -ldl
+
+# Each library exports exactly the symbols of the C one, which its version script
+# lists. The linker drops the parts of the archive that these do not reach. The
+# soname is the file's name without the last two numbers.
+$(LIBRARIES): soname = $(basename $(basename $(@F)))
+$(LIBRARIES):
+	@mkdir -p $(@D)
+	$(CC) -shared -o $@ -Wl,-soname,$(soname) \
+		-Wl,--version-script=$(filter %.map,$^) -Wl,--no-undefined-version -Wl,--no-undefined \
+		-Wl,--gc-sections -Wl,--whole-archive $(filter %.a,$^) -Wl,--no-whole-archive \
+		$(filter %.o,$^) $(filter $B/lib/%,$^) $(SYSTEM_LIBS)
+	ln -sf $(@F) $(@D)/$(soname)
+	ln -sf $(soname) $(@D)/$(basename $(soname))
+
+## The installation
+
+PC_FILES := $(patsubst cabi/pkgconfig/%.in,%,$(wildcard cabi/pkgconfig/*.pc.in))
+
+.PHONY: install
+install: all
+	install -d $(addprefix $(DESTDIR)$(PREFIX)/,bin include share/wayland share/aclocal) $(DESTDIR)$(LIBDIR)/pkgconfig
+	install $(SCANNER) $(DESTDIR)$(PREFIX)/bin
+	install -m 644 $(wildcard cabi/include/*.h) $(GEN)/wayland-client-protocol.h $(GEN)/wayland-server-protocol.h $(DESTDIR)$(PREFIX)/include
+	install $(LIBRARIES) $(DESTDIR)$(LIBDIR)
+	cp -P $(SONAMES) $(LINK_NAMES) $(DESTDIR)$(LIBDIR)
+	install -m 644 protocol/wayland.xml protocol/wayland.dtd scanner/wayland-scanner.mk $(DESTDIR)$(PREFIX)/share/wayland
+	install -m 644 scanner/wayland-scanner.m4 $(DESTDIR)$(PREFIX)/share/aclocal
+	@for f in $(PC_FILES); do \
+		sed -e 's|@prefix@|$(PREFIX)|' -e 's|@libdir@|$(LIBDIR:$(PREFIX)/%=$${prefix}/%)|' cabi/pkgconfig/$$f.in \
+			> $(DESTDIR)$(LIBDIR)/pkgconfig/$$f && chmod 644 $(DESTDIR)$(LIBDIR)/pkgconfig/$$f || exit 1; \
+	done
+
+## The examples
+
+EXAMPLES := $B/examples/globals $B/examples/window $B/examples/compositor
+
+.PHONY: examples
+examples: $(EXAMPLES)
+
+$(EXAMPLES): $(CORE_SOURCES) examples/package.blood $(wildcard examples/src/*.blood)
+	@mkdir -p $(@D)
+	$(BLOOD_BUILD) wayland.examples.$(@F).main -o $@
+
+## The tests
+
+.PHONY: test check
+test: check test-port test-upstream
+
+check:
+	$(BLOOD) check
+	$(BLOOD) lint
+	$(BLOOD) test
+
+# Where the tests put their sockets. The path of a socket can only be 107 bytes
+# long, so set this if the checkout is somewhere deep.
+TEST_RUNTIME_DIR ?= $(abspath $B/run)
+
+$(TEST_RUNTIME_DIR):
+	mkdir -p -m 700 $@
+
+include tests/port.mk tests/upstream.mk

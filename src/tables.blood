@@ -1,0 +1,112 @@
+// C descriptions of interfaces, made while the program runs. C programs link such data from files
+// that the scanner writes. Blood programs get by without C files, so there it writes the same facts
+// as text.
+namespace wayland
+
+priv const INTERFACE_SIZE: u64 = 40
+
+// Every table a program uses is one entry of a list in C memory, as Blood has no global data. It
+// is never freed, like the data that C programs link. An entry is the address of the next one, of
+// its text and the number of interfaces, and then the interfaces.
+priv const ENTRY_SIZE: u64 = 24
+
+/// The interface `name` out of `tables`. For every interface that messages mention and `tables` does
+/// not have, this asks `other`.
+///
+/// `tables` has a line for each interface, with its name, its version, and how many requests and
+/// events follow, one to a line: the name, the signature, and the interface of each object among the
+/// arguments. `-` stands for an object of any interface.
+pub fn Interface.from_tables(tables: str, name: str, other: |str| -> Interface) -> Interface needs { std.Unsafe, C } {
+    let entry = find_entry(tables)
+    if entry == 0 {
+        entry = build_entry(tables, other)
+        let _ = C.pthread_mutex_lock(C.tables_lock_at().raw())
+        store(entry, 0, C.tables_at().read())
+        C.tables_at().write(entry)
+        let _ = C.pthread_mutex_unlock(C.tables_lock_at().raw())
+    }
+    for i in 0..load<u64>(entry, 16) {
+        let interface = Interface { at: load(entry, ENTRY_SIZE + i * 8) }
+        if c_equals(interface.name(), name) { return interface }
+    }
+    NO_INTERFACE
+}
+
+/// The entry that was made from this text, or 0.
+priv fn find_entry(tables: str) -> u64 needs { std.Unsafe, C } {
+    let _ = C.pthread_mutex_lock(C.tables_lock_at().raw())
+    let entry = C.tables_at().read()
+    let _ = C.pthread_mutex_unlock(C.tables_lock_at().raw())
+    while entry != 0 && !c_equals(load(entry, 8), tables) { entry = load(entry, 0) }
+    entry
+}
+
+priv fn build_entry(tables: str, other: |str| -> Interface) -> u64 needs { std.Unsafe, C } {
+    // The interfaces come first, because messages can mention any of them.
+    let known: Vec<Interface> = []
+    let messages: Vec<(Message, u64)> = []
+    let lines = std.text.lines(tables)
+    let at: u64 = 0
+    while at < lines.len() {
+        let words = lines[at].split_whitespace()
+        at += 1
+        let interface = Interface { at: allocate(INTERFACE_SIZE) }
+        store(interface.at, 0, c_string(words[0]))
+        store(interface.at, 8, number(words[1]))
+        // The requests, and then the events.
+        for i in 0..2u64 {
+            let count = number(words[2 + i])
+            let table = allocate(count.to_u64() * MESSAGE_SIZE)
+            store(interface.at, 12 + i * 12, count)
+            store(interface.at, 16 + i * 16, table)
+            for n in 0..count.to_u64() {
+                messages.push((Message { at: table + n * MESSAGE_SIZE }, at))
+                at += 1
+            }
+        }
+        known.push(interface)
+    }
+    for entry in messages { entry.0.fill(lines[entry.1], known, other) }
+
+    let entry = allocate(ENTRY_SIZE + known.len() * 8)
+    store(entry, 8, c_string(tables))
+    store(entry, 16, known.len())
+    for i in 0..known.len() { store(entry, ENTRY_SIZE + i * 8, known[i].at) }
+    entry
+}
+
+/// Describes the message on this line.
+priv fn Message.fill(m: Message, line: str, known: Vec<Interface>, other: |str| -> Interface) needs { std.Unsafe, C } {
+    let words = line.split_whitespace()
+    let signature = if words.len() > 1 { words[1].clone() } else { "" }
+    let types = allocate(MAX_ARGS * 8)
+    store(m.at, 0, c_string(words[0]))
+    store(m.at, 8, c_string(signature))
+    store(m.at, 16, types)
+
+    let word: u64 = 2
+    let arg = next_argument(m.signature())
+    let i: u64 = 0
+    while arg.kind != .End {
+        if arg.kind == .Object || arg.kind == .NewId {
+            let name = words[word]
+            word += 1
+            if name != "-" {
+                let interface = known.find({ i => c_equals(i.name(), name) }) ?? other(name)
+                store(types, i * 8, interface.at)
+            }
+        }
+        i += 1
+        arg = next_argument(arg.rest)
+    }
+}
+
+/// Zeroed C memory that is never freed.
+priv fn allocate(size: u64) -> u64 needs { C } {
+    // C may give nothing for no bytes.
+    let at = zalloc(size + 1)
+    if at == 0 { die(c"out of memory\n") }
+    at
+}
+
+priv fn number(word: str) -> i32 { try { std.text.parse_u64(word)?.to_i32() } catch { std.Malformed { .. } | std.Overflow { .. } => 0 } }

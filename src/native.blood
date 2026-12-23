@@ -1,0 +1,203 @@
+// The C library calls, callbacks and raw memory access under the whole port.
+namespace wayland
+
+/// The C library functions and the C state in `native/globals.c`.
+///
+/// Addresses cross as `u64`, `size_t` as `u64` and `ssize_t`/`long` as `i64`: every target is 64-bit.
+pub shareable extern service C {
+    fn abort() = "abort";
+    fn malloc(size: u64) -> u64 = "malloc";
+    fn calloc(count: u64, size: u64) -> u64 = "calloc";
+    fn realloc(p: u64, size: u64) -> u64 = "realloc";
+    fn free(p: u64) = "free";
+    fn getenv(name: std.ffi.CStr) -> u64 = "getenv";
+    fn strerror(code: i32) -> u64 = "strerror";
+    fn errno_at() -> std.ffi.MutPtr<i32> = "__errno_location";
+
+    fn memcpy(to: u64, from: u64, size: u64) -> u64 = "memcpy";
+    fn copy_out(@ptr mut to: [u8], from: u64, size: u64) -> u64 = "memcpy";
+    fn copy_in(to: u64, @ptr from: [u8], size: u64) -> u64 = "memcpy";
+    fn copy_words(to: u64, @ptr from: [u64], size: u64) -> u64 = "memcpy";
+    fn memset(p: u64, byte: i32, size: u64) -> u64 = "memset";
+    fn strlen(s: u64) -> u64 = "strlen";
+    fn strcmp(a: u64, b: u64) -> i32 = "strcmp";
+    fn strdup(s: u64) -> u64 = "strdup";
+    fn atoi(s: u64) -> i32 = "atoi";
+    fn snprintf(to: u64, size: u64, fmt: std.ffi.CStr, ...a: u64, b: u64, c: u64, d: u64, e: u64) -> i32 = "snprintf";
+
+    fn close(fd: i32) -> i32 = "close";
+    fn sendmsg(fd: i32, msg: MsgHdr, flags: i32) -> i64 = "sendmsg";
+    fn socketpair(domain: i32, kind: i32, protocol: i32, pair: u64) -> i32 = "socketpair";
+    fn accept(fd: i32, addr: u64, len: u64) -> i32 = "accept";
+    fn accept4(fd: i32, addr: u64, len: u64, flags: i32) -> i32 = "accept4";
+    fn getsockopt_ucred(fd: i32, level: i32, name: i32, mut value: Ucred, mut len: SockLen) -> i32 = "getsockopt";
+    fn epoll_create(size: i32) -> i32 = "epoll_create";
+    fn connect(fd: i32, @ptr addr: [u8], len: u32) -> i32 = "connect";
+    fn ppoll(@ptr mut fds: [u32], count: u64, mut timeout: Timespec, mask: u64) -> i32 = "ppoll";
+    fn ppoll_forever(@ptr mut fds: [u32], count: u64, timeout: u64, mask: u64) -> i32 = "ppoll";
+    fn strtol(s: u64, @ptr mut end: [u64], base: i32) -> i64 = "strtol";
+    fn unsetenv(name: std.ffi.CStr) -> i32 = "unsetenv";
+    fn pthread_mutex_init(mutex: u64, attr: u64) -> i32 = "pthread_mutex_init";
+    fn pthread_mutex_lock(mutex: u64) -> i32 = "pthread_mutex_lock";
+    fn pthread_mutex_unlock(mutex: u64) -> i32 = "pthread_mutex_unlock";
+    fn pthread_mutex_destroy(mutex: u64) -> i32 = "pthread_mutex_destroy";
+    fn pthread_cond_init(cond: u64, attr: u64) -> i32 = "pthread_cond_init";
+    fn pthread_cond_wait(cond: u64, mutex: u64) -> i32 = "pthread_cond_wait";
+    fn pthread_cond_broadcast(cond: u64) -> i32 = "pthread_cond_broadcast";
+    fn pthread_cond_destroy(cond: u64) -> i32 = "pthread_cond_destroy";
+    fn read(fd: i32, @ptr mut to: [u8], size: u64) -> i64 = "read";
+    fn write(fd: i32, @ptr from: [u64], size: u64) -> i64 = "write";
+    fn eventfd(count: u32, flags: i32) -> i32 = "eventfd";
+    fn open(path: u64, flags: i32, ...mode: u32) -> i32 = "open";
+    fn flock(fd: i32, op: i32) -> i32 = "flock";
+    fn lstat(path: u64, mut to: std.sys.CStat) -> i32 = "lstat";
+    fn fstat(fd: i32, mut to: std.sys.CStat) -> i32 = "fstat";
+    fn unlink(path: u64) -> i32 = "unlink";
+    fn bind(fd: i32, addr: u64, len: u32) -> i32 = "bind";
+    fn listen(fd: i32, backlog: i32) -> i32 = "listen";
+    fn epoll_ctl(epoll: i32, op: i32, fd: i32, @ptr event: [u32]) -> i32 = "epoll_ctl";
+    fn epoll_wait(epoll: i32, @ptr mut events: [u32], max: i32, timeout: i32) -> i32 = "epoll_wait";
+    fn timerfd_create(clock: i32, flags: i32) -> i32 = "timerfd_create";
+    fn timerfd_settime(fd: i32, flags: i32, @ptr to: [i64], old: u64) -> i32 = "timerfd_settime";
+    fn signalfd(fd: i32, @ptr mask: [u64], flags: i32) -> i32 = "signalfd";
+    fn sigemptyset(@ptr mut set: [u64]) -> i32 = "sigemptyset";
+    fn sigaddset(@ptr mut set: [u64], signal: i32) -> i32 = "sigaddset";
+    fn sigprocmask(how: i32, @ptr set: [u64], old: u64) -> i32 = "sigprocmask";
+    fn swap_sigmask(how: i32, @ptr set: [u64], @ptr mut old: [u64]) -> i32 = "sigprocmask";
+    fn sigaction(signal: i32, @ptr action: [u64], old: u64) -> i32 = "sigaction";
+    fn restore_sigaction(signal: i32, action: u64, old: u64) -> i32 = "sigaction";
+    fn raise(signal: i32) -> i32 = "raise";
+    fn copy_word(mut to: Word, from: u64, size: u64) -> u64 = "memcpy";
+    fn fcntl(fd: i32, cmd: i32, ...arg: i32) -> i32 = "fcntl";
+    fn mmap(at: u64, size: u64, protection: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap";
+    fn mremap(at: u64, size: u64, new_size: u64, flags: i32) -> u64 = "mremap";
+    fn munmap(at: u64, size: u64) -> i32 = "munmap";
+    fn memfd_create(name: std.ffi.CStr, flags: u32) -> i32 = "memfd_create";
+    fn mkostemp(@ptr mut path: [u8], flags: i32) -> i32 = "mkostemp";
+    fn unlink_path(@ptr path: [u8]) -> i32 = "unlink";
+    fn posix_fallocate(fd: i32, offset: i64, size: i64) -> i32 = "posix_fallocate";
+    fn ftruncate(fd: i32, size: i64) -> i32 = "ftruncate";
+    fn pthread_once(once: u64, init: u64) -> i32 = "pthread_once";
+    fn pthread_key_create(key: u64, destroy: u64) -> i32 = "pthread_key_create";
+    fn pthread_getspecific(key: u32) -> u64 = "pthread_getspecific";
+    fn pthread_setspecific(key: u32, value: u64) -> i32 = "pthread_setspecific";
+    fn clock_gettime(clock: i32, mut now: Timespec) -> i32 = "clock_gettime";
+    fn gettid() -> i32 = "gettid";
+    fn fwrite(@ptr data: [u8], size: u64, count: u64, stream: u64) -> u64 = "fwrite";
+    fn fileno(stream: u64) -> i32 = "fileno";
+    fn isatty(fd: i32) -> i32 = "isatty";
+
+    @c_symbol("stderr") fn stderr_at() -> std.ffi.MutPtr<u64>;
+    @c_symbol("wl_debug_client") fn debug_client_at() -> std.ffi.MutPtr<i32>;
+    @c_symbol("wl_debug_server") fn debug_server_at() -> std.ffi.MutPtr<i32>;
+    @c_symbol("wl_debug_color") fn debug_color_at() -> std.ffi.MutPtr<i32>;
+    @c_symbol("wl_debug_tid") fn debug_tid_at() -> std.ffi.MutPtr<i32>;
+    @c_symbol("wl_log_handler") fn log_handler_at() -> std.ffi.MutPtr<u64>;
+    @c_symbol("wl_shm_sigbus_once") fn shm_once_at() -> std.ffi.MutPtr<i32>;
+    @c_symbol("wl_shm_sigbus_data_key") fn shm_access_key_at() -> std.ffi.MutPtr<u32>;
+    @c_symbol("wl_shm_old_sigbus_action") fn shm_old_action_at() -> std.ffi.MutPtr<u64>;
+    @c_symbol("free") fn free_at() -> std.ffi.CFn<fn(u64)>;
+
+    @c_symbol("wl_tables_lock") fn tables_lock_at() -> std.ffi.MutPtr<u64>;
+    @c_symbol("wl_tables") fn tables_at() -> std.ffi.MutPtr<u64>;
+
+    // Interfaces from the generated `native/wayland-protocol.c`.
+    @c_symbol("wl_display_interface") fn display_interface_at() -> std.ffi.MutPtr<u64>;
+    @c_symbol("wl_registry_interface") fn registry_interface_at() -> std.ffi.MutPtr<u64>;
+    @c_symbol("wl_callback_interface") fn callback_interface_at() -> std.ffi.MutPtr<u64>;
+    @c_symbol("wl_shm_interface") fn shm_interface_at() -> std.ffi.MutPtr<u64>;
+    @c_symbol("wl_shm_pool_interface") fn shm_pool_interface_at() -> std.ffi.MutPtr<u64>;
+    @c_symbol("wl_buffer_interface") fn buffer_interface_at() -> std.ffi.MutPtr<u64>;
+
+    // Callbacks the port itself puts into C structs.
+    @c_symbol("wl_client_on_error") fn client_on_error_at() -> std.ffi.CFn<fn(u64, u64, u64, u32, u64)>;
+    @c_symbol("wl_client_on_delete_id") fn client_on_delete_id_at() -> std.ffi.CFn<fn(u64, u64, u32)>;
+    @c_symbol("wl_client_on_sync") fn client_on_sync_at() -> std.ffi.CFn<fn(u64, u64, u32)>;
+    @c_symbol("wl_ignore_signal") fn ignore_signal_at() -> std.ffi.CFn<fn(u64, u64)>;
+    @c_symbol("wl_server_on_client") fn server_on_client_at() -> std.ffi.CFn<fn(i32, u32, u64) -> i32>;
+    @c_symbol("wl_server_on_connection") fn server_on_connection_at() -> std.ffi.CFn<fn(i32, u32, u64) -> i32>;
+    @c_symbol("wl_server_on_terminate") fn server_on_terminate_at() -> std.ffi.CFn<fn(i32, u32, u64) -> i32>;
+    @c_symbol("wl_server_on_sync") fn server_on_sync_at() -> std.ffi.CFn<fn(u64, u64, u32)>;
+    @c_symbol("wl_server_on_get_registry") fn server_on_get_registry_at() -> std.ffi.CFn<fn(u64, u64, u32)>;
+    @c_symbol("wl_server_on_bind") fn server_on_bind_at() -> std.ffi.CFn<fn(u64, u64, u32, u64, u32, u32)>;
+    @c_symbol("wl_server_on_display_destroyed") fn server_on_display_destroyed_at() -> std.ffi.CFn<fn(u64)>;
+    @c_symbol("wl_server_on_registry_destroyed") fn server_on_registry_destroyed_at() -> std.ffi.CFn<fn(u64)>;
+    @c_symbol("wl_shm_on_bind") fn shm_on_bind_at() -> std.ffi.CFn<fn(u64, u64, u32, u32)>;
+    @c_symbol("wl_shm_on_create_pool") fn shm_on_create_pool_at() -> std.ffi.CFn<fn(u64, u64, u32, i32, i32)>;
+    @c_symbol("wl_shm_on_create_buffer") fn shm_on_create_buffer_at() -> std.ffi.CFn<fn(u64, u64, u32, i32, i32, i32, i32, u32)>;
+    @c_symbol("wl_shm_on_resize") fn shm_on_resize_at() -> std.ffi.CFn<fn(u64, u64, i32)>;
+    @c_symbol("wl_shm_on_destroy") fn shm_on_destroy_at() -> std.ffi.CFn<fn(u64, u64)>;
+    @c_symbol("wl_shm_on_pool_destroyed") fn shm_on_pool_destroyed_at() -> std.ffi.CFn<fn(u64)>;
+    @c_symbol("wl_shm_on_buffer_destroyed") fn shm_on_buffer_destroyed_at() -> std.ffi.CFn<fn(u64)>;
+    @c_symbol("wl_shm_on_client_destroyed") fn shm_on_client_destroyed_at() -> std.ffi.CFn<fn(u64, u64)>;
+    @c_symbol("wl_shm_on_first_access") fn shm_on_first_access_at() -> std.ffi.CFn<fn()>;
+    @c_symbol("wl_shm_on_sigbus") fn shm_on_sigbus_at() -> std.ffi.CFn<fn(i32, u64, u64)>;
+
+    fn wl_log(fmt: std.ffi.CStr, ...a: u64, b: u64, c: u64, d: u64, e: u64) = "wl_log";
+    fn wl_abort(fmt: std.ffi.CStr, ...a: u64, b: u64, c: u64, d: u64, e: u64) = "wl_abort";
+    fn hook_fcntl(fd: i32, cmd: i32, arg: i32) -> i32 = "wl_hook_fcntl";
+    fn hook_socket(domain: i32, kind: i32, protocol: i32) -> i32 = "wl_hook_socket";
+    fn hook_recvmsg(fd: i32, msg: MsgHdr, flags: i32) -> i64 = "wl_hook_recvmsg";
+    fn hook_epoll_create1(flags: i32) -> i32 = "wl_hook_epoll_create1";
+}
+
+/// Everything the port needs from the machine. A program provides it in two steps, because
+/// `Call` needs `std.Unsafe` in scope: `provide { std.Unsafe, wayland.C } { provide { wayland.Call } { .. } }`.
+pub bundle Native = { std.Unsafe, C, Call }
+
+/// One word that C code fills in.
+@derive(Copy)
+@repr(C)
+pub struct Word { pub value: u64 }
+
+/// Reads the `T` that is `offset` bytes into the C object at `base`. A null `base` traps.
+@inline(always)
+pub fn load<T: std.Copy>(base: u64, offset: u64) -> T needs { std.Unsafe } requires base != 0 {
+    std.ffi.MutPtr.from_raw<T>(base + offset).read()
+}
+
+/// Writes `value` `offset` bytes into the C object at `base`. A null `base` traps.
+@inline(always)
+pub fn store<T: std.Copy>(base: u64, offset: u64, move value: T) needs { std.Unsafe } requires base != 0 {
+    std.ffi.MutPtr.from_raw<T>(base + offset).write(move value)
+}
+
+/// Zeroed C memory, or 0 when there is none left.
+@inline
+pub fn zalloc(size: u64) -> u64 needs { C } { C.calloc(1, size) }
+
+/// This thread's `errno`.
+@inline
+pub fn errno() -> i32 needs { std.Unsafe, C } { C.errno_at().read() }
+
+/// Sets this thread's `errno`.
+@inline
+pub fn set_errno(code: i32) needs { std.Unsafe, C } { C.errno_at().write(code) }
+
+/// Has [[log]] call the `wl_log_func_t` at `handler`, which gets a printf format and a `va_list`. The
+/// default one prints to stderr.
+pub fn set_log_handler(handler: u64) needs { std.Unsafe, C } { C.log_handler_at().write(handler) }
+
+/// Passes a printf format and its arguments to the log handler. Each argument fills one 8-byte
+/// variadic slot, so a number of any width crosses with `.to_u64()` and a string as its address.
+@cold
+pub fn log(fmt: std.ffi.CStr, a: u64 = 0, b: u64 = 0, c: u64 = 0, d: u64 = 0, e: u64 = 0) needs { C } {
+    C.wl_log(fmt, a, b, c, d, e)
+}
+
+/// Writes a printf format and its arguments to the `size` bytes at `to`, cut off to fit with a NUL.
+/// Returns how long the whole text is. The arguments cross like those of [[log]].
+pub fn format(to: u64, size: u64, fmt: std.ffi.CStr, a: u64 = 0, b: u64 = 0, c: u64 = 0, d: u64 = 0, e: u64 = 0) -> i32 needs { C } {
+    C.snprintf(to, size, fmt, a, b, c, d, e)
+}
+
+/// Logs like [[log]], then aborts the process.
+@cold
+pub fn die(fmt: std.ffi.CStr, a: u64 = 0, b: u64 = 0, c: u64 = 0, d: u64 = 0, e: u64 = 0) needs { C } {
+    C.wl_abort(fmt, a, b, c, d, e)
+}
+
+/// `errno` values the port reads or sets.
+pub const EINTR: i32 = 4
+pub const EAGAIN: i32 = 11
+pub const EINVAL: i32 = 22

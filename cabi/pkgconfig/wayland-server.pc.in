@@ -1,0 +1,12 @@
+prefix=@prefix@
+includedir=${prefix}/include
+libdir=@libdir@
+
+datarootdir=${prefix}/share
+pkgdatadir=${pc_sysrootdir}${datarootdir}/wayland
+
+Name: Wayland Server
+Description: Server side implementation of the Wayland protocol
+Version: 1.26.90
+Libs: -L${libdir} -lwayland-server -lm
+Cflags: -I${includedir}

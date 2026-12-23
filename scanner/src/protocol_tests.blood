@@ -1,0 +1,152 @@
+/// The expected messages are what upstream's scanner reports for the same files.
+namespace wayland.scanner
+
+priv fn complaints(file: str) -> str {
+    let notes: Vec<Note> = []
+    let said: Vec<str> = []
+    let problem = (try Protocol.read(Document.read(file), mut notes)).err()
+    for note in notes { said.push("${note.line}: ${note.text}") }
+    if problem is .Some(p) { said.push(p.describe("f").replace("f:", "").replace("error: ", "")) }
+    std.text.join(said, "\n")
+}
+
+/// `body` inside version 3 of an interface. It starts on line 3.
+priv fn in_interface(body: str) -> str {
+    "<protocol name='p'>\n<interface name='i' version='3'>\n$body\n</interface>\n</protocol>"
+}
+
+test "a protocol is read with everything in it" {
+    let notes: Vec<Note> = []
+    let p = Protocol.read(Document.read("""
+        <protocol name='p'>
+          <copyright>c</copyright>
+          <description summary='about p'>text</description>
+          <interface name='i' version='3'>
+            <request name='make' since='2'>
+              <description summary='makes one'/>
+              <arg name='id' type='new_id' interface='j'/>
+              <arg name='any' type='new_id'/>
+              <arg name='name' type='string' allow-null='true' summary='what to call it'/>
+              <arg name='mode' type='uint' enum='mode'/>
+            </request>
+            <event name='gone' type='destructor' since='2' deprecated-since='3'/>
+            <enum name='mode' bitfield='true'>
+              <entry name='fast' value='0x1' summary='no waiting' since='2'/>
+            </enum>
+          </interface>
+        </protocol>
+        """), mut notes)?
+    assert notes.is_empty()
+    assert p.name == "p"
+    assert p.copyright == .Some("c")
+    assert p.description is .Some(d) && d.summary == "about p" && d.text == "text"
+    assert p.used_interfaces() == ["j"]
+
+    let i = p.interfaces[0]
+    assert i.name == "i" && i.version == 3
+    let make = i.requests[0]
+    assert make.name == "make" && make.since == 2 && make.deprecated_since == 0 && !make.is_destructor
+    assert make.description is .Some(d) && d.summary == "makes one"
+    assert [a.name.clone() for a in make.args] == ["id", "any", "name", "mode"]
+    assert make.args[0].interface == .Some("j") && !make.args[0].is_any_new_id()
+    assert make.args[1].is_any_new_id()
+    assert make.args[2].is_nullable && make.args[2].summary == .Some("what to call it")
+    assert make.args[3].enumeration == .Some("mode")
+    let gone = i.events[0]
+    assert gone.is_destructor && gone.since == 2 && gone.deprecated_since == 3
+    assert p.find_enumeration(i, "mode") is .Some(mode) && mode.is_bitfield
+    let fast = i.enumerations[0].entries[0]
+    assert fast.name == "fast" && fast.value == "0x1" && fast.since == 2 && fast.summary == .Some("no waiting")
+}
+
+test "names and numbers are checked" {
+    for (file, complaint) in [
+        ("<protocol/>", "1: no protocol name given")
+        ("<protocol name=''/>", "1: element name is empty")
+        ("<protocol name='1'/>", "1: '1' is not a valid standalone identifier")
+        ("<protocol name='a-b'/>", "1: 'a-b' is not a valid standalone identifier")
+        ("<protocol name='p'>\n<interface/></protocol>", "2: no interface name given")
+        ("<protocol name='p'>\n<interface name='i'/></protocol>", "2: no interface version given")
+        ("<protocol name='p'>\n<interface name='i' version='0'/></protocol>", "2: no interface version given")
+        ("<protocol name='p'>\n<interface name='i' version='x'/></protocol>", "2: wrong version (x)")
+        ("<protocol name='p'>\n<interface name='1i' version='1'/></protocol>", "2: '1i' is not a valid standalone identifier")
+        ("<protocol name='p'>\n<interface name='i' version='2' frozen='true'/></protocol>", "2: frozen interface must have version 1")
+        ("<protocol name='p'>\n<interface name='i' version='1' frozen='maybe'/></protocol>", "2: invalid value (maybe) frozen attribute (only true/false are accepted)")
+    ] {
+        assert complaints(file) == complaint
+    }
+}
+
+test "messages are checked" {
+    for (body, complaint) in [
+        ("<request/>", "3: no request name given")
+        ("<request name='a b'/>", "3: 'a b' is not a valid standalone identifier")
+        ("<request name='r' since='4'/>", "3: since (4) larger than version (3)")
+        ("<request name='r' since='x'/>", "3: invalid integer (x)")
+        ("<event name='e' deprecated-since='1'/>", "3: deprecated-since version (1) smaller or equal to since version (1)")
+        ("<event name='e' since='2' deprecated-since='2'/>", "3: deprecated-since version (2) smaller or equal to since version (2)")
+        ("<event name='e' deprecated-since='4'/>", "3: deprecated-since (4) larger than version (3)")
+        ("<request name='destroy'/>", "3: destroy request should be destructor type")
+        ("<event name='destroy'/>", "3: destroy request should be destructor type")
+        ("<description/>", "3: description without summary")
+        ("<request name='r' since='2'/>\n<request name='s'/>", "4: since version not increasing")
+    ] {
+        assert complaints(in_interface(body)) == complaint
+    }
+}
+
+test "arguments are checked" {
+    for (attributes, complaint) in [
+        ("type='int'", "4: no argument name given")
+        ("name='a'", "4: no argument type given")
+        ("name='a' type='float'", "4: unknown type (float)")
+        ("name='a' type='int' interface='i'", "4: interface attribute not allowed for type int")
+        ("name='a' type='object' interface='1'", "4: '1' is not a valid standalone identifier")
+        ("name='a' type='int' allow-null='true'", "4: allow-null is only valid for objects, strings, and arrays")
+        ("name='a' type='string' allow-null='yes'", "4: invalid value for allow-null attribute (yes)")
+    ] {
+        assert complaints(in_interface("<request name='r'>\n<arg $attributes/></request>")) == complaint
+    }
+}
+
+test "enumerations are checked" {
+    for (body, complaint) in [
+        ("<enum/>", "3: no enum name given")
+        ("<enum name='e'/>", "3: enumeration e was empty")
+        ("<enum name='e' bitfield='x'/>", "3: invalid value (x) for bitfield attribute (only true/false are accepted)")
+        ("<enum name='e'>\n<entry value='1'/></enum>", "4: no entry name given")
+        ("<enum name='e'>\n<entry name='n'/></enum>", "4: no entry value given")
+        ("<enum name='e'>\n<entry name='a b' value='1'/></enum>", "4: 'a b' is not a valid trailing identifier part")
+        ("<enum name='e'>\n<entry name='n' value='1' since='9'/></enum>", "4: since (9) larger than version (3)")
+        ("<enum name='e'>\n<entry name='1' value='1'/></enum>", "")
+    ] {
+        assert complaints(in_interface(body)) == complaint
+    }
+}
+
+/// Upstream gives the line of whatever element comes last in the file.
+test "arguments fit the enumerations they name" {
+    let bits = "<enum name='bits' bitfield='true'><entry name='n' value='1'/></enum>"
+    for (argument, complaint) in [
+        ("type='uint' enum='bits'", "")
+        ("type='uint' enum='i.bits'", "")
+        ("type='int' enum='unknown'", "")
+        ("type='int' enum='bits'", "3: bitfield-style enum must only be referenced by uint")
+        ("type='int' enum='i.bits'", "3: bitfield-style enum must only be referenced by uint")
+        ("type='string' enum='bits'", "3: enumeration-style argument has wrong type")
+    ] {
+        assert complaints(in_interface("$bits<request name='r'>\n<arg name='a' $argument/></request>")) == complaint
+    }
+}
+
+test "texts can only be so long" {
+    let long = "x".repeat(8193)
+    assert complaints(in_interface("<description summary='s'>${long[1..]}</description>")) == ""
+    assert complaints(in_interface("<description summary='s'>$long</description>")) == "3: too much character data"
+}
+
+test "a request inside another one ends that" {
+    let notes: Vec<Note> = []
+    let p = Protocol.read(Document.read(in_interface("<request name='a'><request name='b'/></request>")), mut notes)?
+    assert [m.name.clone() for m in p.interfaces[0].requests] == ["a", "b"]
+}

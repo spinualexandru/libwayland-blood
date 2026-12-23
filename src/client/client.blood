@@ -1,0 +1,1099 @@
+// Port of libwayland's src/wayland-client.c.
+//
+// Each display has a mutex over its objects, queues and connection. "Locked" functions expect their
+// caller to hold it. It is released while event handlers run, so those can use the whole API.
+namespace wayland.client
+
+/// `struct wl_proxy`: the client's end of a protocol object.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Proxy { pub at: u64 }
+
+priv const PROXY_SIZE: u64 = 96
+
+// Bits of a proxy's flags.
+/// The server confirmed that the id is free.
+priv const ID_DELETED: u32 = 1
+/// The program destroyed the proxy, and only queued events still refer to it.
+priv const DESTROYED: u32 = 2
+/// A copy of another proxy that sends requests for it. See [[Proxy.create_wrapper]].
+priv const WRAPPER: u32 = 4
+
+@inline(always) pub fn Proxy.is_null(p: Proxy) -> bool { p.at == 0 }
+@inline(always) priv fn Proxy.object(p: Proxy) -> wayland.Object { wayland.Object { at: p.at } }
+/// The object's id, which is only unique on this display and gets used again.
+@inline(always) pub fn Proxy.id(p: Proxy) -> u32 needs { std.Unsafe } { p.object().id() }
+@inline(always) pub fn Proxy.interface(p: Proxy) -> wayland.Interface needs { std.Unsafe } { p.object().interface() }
+/// The address of the listener or dispatcher data the proxy was given, or 0.
+@inline(always) pub fn Proxy.listener(p: Proxy) -> u64 needs { std.Unsafe } { p.object().implementation() }
+@inline(always) pub fn Proxy.display(p: Proxy) -> Display needs { std.Unsafe } { Display { at: wayland.load(p.at, 24) } }
+@inline(always) priv fn Proxy.set_display(p: Proxy, d: Display) needs { std.Unsafe } { wayland.store(p.at, 24, d.at) }
+/// The queue the proxy's events go to.
+@inline(always) pub fn Proxy.queue(p: Proxy) -> EventQueue needs { std.Unsafe } { EventQueue { at: wayland.load(p.at, 32) } }
+@inline(always) priv fn Proxy.flags(p: Proxy) -> u32 needs { std.Unsafe } { wayland.load(p.at, 40) }
+@inline(always) priv fn Proxy.set_flags(p: Proxy, flags: u32) needs { std.Unsafe } { wayland.store(p.at, 40, flags) }
+@inline(always) priv fn Proxy.has(p: Proxy, flag: u32) -> bool needs { std.Unsafe } { p.flags() & flag != 0 }
+/// How many queued events use the proxy, plus one for the program.
+@inline(always) priv fn Proxy.refs(p: Proxy) -> i32 needs { std.Unsafe } { wayland.load(p.at, 44) }
+@inline(always) priv fn Proxy.set_refs(p: Proxy, n: i32) needs { std.Unsafe } { wayland.store(p.at, 44, n) }
+/// What event handlers get as their first argument.
+@inline(always) pub fn Proxy.user_data(p: Proxy) -> u64 needs { std.Unsafe } { wayland.load(p.at, 48) }
+@inline(always) pub fn Proxy.set_user_data(p: Proxy, data: u64) needs { std.Unsafe } { wayland.store(p.at, 48, data) }
+@inline(always) priv fn Proxy.dispatcher(p: Proxy) -> u64 needs { std.Unsafe } { wayland.load(p.at, 56) }
+@inline(always) priv fn Proxy.set_dispatcher(p: Proxy, f: u64) needs { std.Unsafe } { wayland.store(p.at, 56, f) }
+/// The interface version the object was created with, or 0 when nobody said.
+@inline(always) pub fn Proxy.version(p: Proxy) -> u32 needs { std.Unsafe } { wayland.load(p.at, 64) }
+@inline(always) priv fn Proxy.set_version(p: Proxy, version: u32) needs { std.Unsafe } { wayland.store(p.at, 64, version) }
+/// An address that tells which part of a program a proxy belongs to.
+@inline(always) pub fn Proxy.tag(p: Proxy) -> u64 needs { std.Unsafe } { wayland.load(p.at, 72) }
+@inline(always) pub fn Proxy.set_tag(p: Proxy, tag: u64) needs { std.Unsafe } { wayland.store(p.at, 72, tag) }
+@inline(always) priv fn Proxy.queue_link(p: Proxy) -> wayland.List { wayland.List { at: p.at + 80 } }
+@inline(always) priv fn Proxy.from_queue_link(link: wayland.List) -> Proxy { Proxy { at: link.at - 80 } }
+
+/// `struct wl_event_queue`: events that wait for the thread that dispatches them.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct EventQueue { pub at: u64 }
+
+priv const QUEUE_SIZE: u64 = 48
+
+@inline(always) pub fn EventQueue.is_null(q: EventQueue) -> bool { q.at == 0 }
+@inline(always) priv fn EventQueue.events(q: EventQueue) -> wayland.List { wayland.List { at: q.at } }
+@inline(always) priv fn EventQueue.proxies(q: EventQueue) -> wayland.List { wayland.List { at: q.at + 16 } }
+@inline(always) priv fn EventQueue.display(q: EventQueue) -> Display needs { std.Unsafe } { Display { at: wayland.load(q.at, 32) } }
+/// The address of the queue's NUL-terminated name, or 0.
+@inline(always) pub fn EventQueue.name(q: EventQueue) -> u64 needs { std.Unsafe } { wayland.load(q.at, 40) }
+
+/// `struct wl_display`: a connection to a server. It starts with the proxy for the display object.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Display { pub at: u64 }
+
+priv const DISPLAY_SIZE: u64 = 608
+
+@inline(always) pub fn Display.is_null(d: Display) -> bool { d.at == 0 }
+@inline(always) pub fn Display.proxy(d: Display) -> Proxy { Proxy { at: d.at } }
+@inline(always) priv fn Display.connection(d: Display) -> wayland.Connection needs { std.Unsafe } { wayland.Connection { at: wayland.load(d.at, 96) } }
+/// The `errno` value the display failed with, or 0. A failed display stays failed.
+@inline(always) priv fn Display.last_error(d: Display) -> i32 needs { std.Unsafe } { wayland.load(d.at, 104) }
+@inline(always) priv fn Display.set_last_error(d: Display, code: i32) needs { std.Unsafe } { wayland.store(d.at, 104, code) }
+/// The connection's descriptor, for polling. Do not read from it or write to it.
+@inline(always) pub fn Display.fd(d: Display) -> i32 needs { std.Unsafe } { wayland.load(d.at, 136) }
+@inline(always) priv fn Display.objects(d: Display) -> wayland.ObjectMap { wayland.ObjectMap { at: d.at + 144 } }
+/// The queue for the display's own events, which every dispatch looks at first.
+@inline(always) priv fn Display.own_queue(d: Display) -> EventQueue { EventQueue { at: d.at + 200 } }
+@inline(always) pub fn Display.default_queue(d: Display) -> EventQueue { EventQueue { at: d.at + 248 } }
+/// How many threads want to read events.
+@inline(always) priv fn Display.readers(d: Display) -> i32 needs { std.Unsafe } { wayland.load(d.at, 296) }
+@inline(always) priv fn Display.set_readers(d: Display, n: i32) needs { std.Unsafe } { wayland.store(d.at, 296, n) }
+/// Counts finished reads.
+@inline(always) priv fn Display.read_serial(d: Display) -> u32 needs { std.Unsafe } { wayland.load(d.at, 300) }
+@inline(always) priv fn Display.set_read_serial(d: Display, n: u32) needs { std.Unsafe } { wayland.store(d.at, 300, n) }
+/// The table of event handlers for the display object itself.
+@inline(always) priv fn Display.handlers(d: Display) -> u64 { d.at + 304 }
+// 64 bytes each hold a pthread mutex and condition on every platform.
+@inline(always) priv fn Display.mutex(d: Display) -> u64 { d.at + 320 }
+@inline(always) priv fn Display.read_done(d: Display) -> u64 { d.at + 384 }
+/// Room for the arguments of the request that [[Proxy.request]] is sending.
+@inline(always) priv fn Display.request_args(d: Display) -> u64 { d.at + 448 }
+
+priv fn Display.lock(d: Display) needs { wayland.C } { let _ = wayland.C.pthread_mutex_lock(d.mutex()) }
+priv fn Display.unlock(d: Display) needs { wayland.C } { let _ = wayland.C.pthread_mutex_unlock(d.mutex()) }
+
+/// The error a server sent before it hung up.
+@derive(Copy)
+pub struct ProtocolError {
+    /// A value of the interface's `error` enum.
+    pub code: u32
+    /// The interface of the object the error is about. Null when that object was gone already.
+    pub interface: wayland.Interface
+    pub id: u32
+}
+
+// `errno` values the client sets or looks for.
+priv const ENOENT: i32 = 2
+priv const EBADF: i32 = 9
+priv const EFAULT: i32 = 14
+priv const EPIPE: i32 = 32
+priv const ENAMETOOLONG: i32 = 36
+/// What [[Display.error]] is after the server found a mistake.
+pub const EPROTO: i32 = 71
+
+/// Wakes every thread that waits for a read to finish. Locked.
+priv fn Display.wake_readers(d: Display) needs { std.Unsafe, wayland.C } {
+    d.set_read_serial(d.read_serial().wrapping_add(1))
+    let _ = wayland.C.pthread_cond_broadcast(d.read_done())
+}
+
+/// Fails the display with the first local error, such as a lost connection. Locked.
+@cold
+priv fn Display.fail_with(d: Display, code: i32) needs { std.Unsafe, wayland.C } {
+    if d.last_error() != 0 { return }
+    d.set_last_error(if code == 0 { EFAULT } else { code })
+    d.wake_readers()
+}
+
+/// Fails the display with an error the server sent.
+priv fn Display.fail_with_protocol_error(d: Display, e: ProtocolError) needs { std.Unsafe, wayland.C } {
+    if d.last_error() != 0 { return }
+    let on_display = e.interface.at != 0 && e.interface.equal(wayland.display_interface())
+    let code = if !on_display { EPROTO } else {
+        match e.code {
+            DISPLAY_ERROR_INVALID_OBJECT | DISPLAY_ERROR_INVALID_METHOD => wayland.EINVAL
+            DISPLAY_ERROR_NO_MEMORY => wayland.ENOMEM
+            DISPLAY_ERROR_IMPLEMENTATION => EPROTO
+            _ => EFAULT
+        }
+    }
+
+    d.lock()
+    d.set_last_error(code)
+    wayland.store(d.at, 112, e.code)
+    wayland.store(d.at, 120, e.interface.at)
+    wayland.store(d.at, 128, e.id)
+    // No thread waits for a read here: this runs in an event handler, so the read is done.
+    d.unlock()
+}
+
+priv fn EventQueue.init(q: EventQueue, d: Display, name: u64) needs { std.Unsafe, wayland.C } {
+    q.events().init()
+    q.proxies().init()
+    wayland.store(q.at, 32, d.at)
+    if name != 0 { wayland.store(q.at, 40, wayland.C.strdup(name)) }
+}
+
+/// Detaches the queue's proxies and drops its events. Locked.
+priv fn EventQueue.release(q: EventQueue) needs { std.Unsafe, wayland.C } {
+    let is_default = q == q.display().default_queue()
+    if !q.proxies().is_empty() && !is_default {
+        if q.name() != 0 {
+            wayland.log(c"warning: queue \"%s\" %p destroyed while proxies still attached:\n", q.name(), q.at)
+        } else {
+            wayland.log(c"warning: queue %p destroyed while proxies still attached:\n", q.at)
+        }
+    }
+    while !q.proxies().is_empty() {
+        let p = Proxy.from_queue_link(q.proxies().next())
+        if !is_default { wayland.log(c"  %s#%u still attached\n", p.interface().name(), p.id().to_u64()) }
+        p.detach()
+    }
+    while !q.events().is_empty() {
+        let c = wayland.Closure.from_link(q.events().next())
+        c.link().remove()
+        drop_event(c)
+    }
+}
+
+/// Destroys the queue and the events in it. Destroy the proxies that use it first.
+pub fn EventQueue.destroy(q: EventQueue) needs { std.Unsafe, wayland.C } {
+    let d = q.display()
+    d.lock()
+    q.release()
+    wayland.C.free(q.name())
+    wayland.C.free(q.at)
+    d.unlock()
+}
+
+/// A new queue, with a copy of the C string `name` for debug output unless that is 0. A null queue
+/// means memory ran out.
+pub fn Display.create_queue(d: Display, name: u64 = 0) -> EventQueue needs { std.Unsafe, wayland.C } {
+    let q = EventQueue { at: wayland.zalloc(QUEUE_SIZE) }
+    if !q.is_null() { q.init(d, name) }
+    q
+}
+
+/// Puts the proxy on `q`, or on none when that is null. Locked.
+priv fn Proxy.attach(p: Proxy, q: EventQueue) needs { std.Unsafe } {
+    wayland.store(p.at, 32, q.at)
+    if q.is_null() { p.queue_link().init() } else { q.proxies().insert(p.queue_link()) }
+}
+
+/// Takes the proxy off its queue. Locked.
+priv fn Proxy.detach(p: Proxy) needs { std.Unsafe } {
+    p.queue_link().remove()
+    p.attach(EventQueue { at: 0 })
+}
+
+/// Gives up one use of the proxy. Locked.
+priv fn Proxy.unref(p: Proxy) needs { std.Unsafe, wayland.C } {
+    if p.refs() <= 0 { wayland.die(c"Proxy requested for unref has no references\n") }
+    p.set_refs(p.refs() - 1)
+    if p.refs() > 0 { return }
+    if !p.has(DESTROYED) { wayland.die(c"Proxy with no references not yet explicitlydestroyed\n") }
+    wayland.C.free(p.at)
+}
+
+/// Calls `visit` on every proxy among the event's arguments, with the argument it is in.
+priv fn each_proxy(c: wayland.Closure, visit: (Proxy, wayland.Argument) -> ()) needs { std.Unsafe } {
+    let s = c.signature()
+    for i in 0..s.count {
+        if s.types[i] != .NewId && s.types[i] != .Object { continue }
+        let slot = c.arg(i)
+        if slot.address() != 0 { visit(Proxy { at: slot.address() }, slot) }
+    }
+}
+
+/// Destroys a queued event and gives up the proxies it holds. Locked.
+priv fn drop_event(c: wayland.Closure) needs { std.Unsafe, wayland.C } {
+    each_proxy(c) { p, _ => p.unref() }
+    Proxy { at: c.proxy() }.unref()
+    c.destroy()
+}
+
+/// `struct wl_zombie`: what a destroyed proxy leaves behind until the server confirms its id is
+/// free. Events can still arrive for it, and their descriptors must be closed. It is an event count
+/// and the number of descriptors in each event.
+@derive(Copy)
+@repr(transparent)
+priv struct Zombie { at: u64 }
+
+/// How many descriptors event `opcode` carries.
+priv fn Zombie.fds(z: Zombie, opcode: u32) -> u32 needs { std.Unsafe } {
+    if z.at == 0 || opcode >= wayland.load<u32>(z.at, 0) { return 0 }
+    wayland.load(z.at, 4 + opcode.to_u64() * 4)
+}
+
+/// The zombie for objects of `interface`. It is null when no event carries descriptors, or when
+/// memory ran out.
+priv fn Zombie.create(interface: wayland.Interface) -> Zombie needs { std.Unsafe, wayland.C } {
+    let z = Zombie { at: 0 }
+    let events = interface.event_count()
+    for i in 0..events.to_u32() {
+        let fds = count_fds(interface.event(i).decode_signature())
+        if fds == 0 { continue }
+        if z.at == 0 {
+            z = Zombie { at: wayland.zalloc(4 + events.to_u64() * 4) }
+            if z.at == 0 { return z }
+            wayland.store(z.at, 0, events)
+        }
+        wayland.store(z.at, 4 + i.to_u64() * 4, fds)
+    }
+    z
+}
+
+priv fn count_fds(s: wayland.Signature) -> u32 {
+    let count: u32 = 0
+    for i in 0..s.count {
+        if s.types[i] == .Fd { count += 1 }
+    }
+    count
+}
+
+/// A proxy that shares `factory`'s display and queue and is not in the object map yet. A null one
+/// means memory ran out. Locked.
+priv fn Proxy.allocate(factory: Proxy, interface: wayland.Interface, version: u32) -> Proxy needs { std.Unsafe, wayland.C } {
+    let p = Proxy { at: wayland.zalloc(PROXY_SIZE) }
+    if p.is_null() { return p }
+    p.object().set_interface(interface)
+    p.set_display(factory.display())
+    p.set_refs(1)
+    p.set_version(version)
+    p
+}
+
+/// A proxy with a new id. A null one sets `errno`. Locked.
+priv fn Proxy.create_locked(factory: Proxy, interface: wayland.Interface, version: u32) -> Proxy needs { std.Unsafe, wayland.C } {
+    let p = Proxy.allocate(factory, interface, version)
+    if p.is_null() { return p }
+    p.object().set_id(factory.display().objects().insert_new(0, p.at))
+    if p.id() == 0 {
+        wayland.C.free(p.at)
+        return Proxy { at: 0 }
+    }
+    p.attach(factory.queue())
+    p
+}
+
+/// A proxy for an id the server chose. A null one sets `errno`. Locked.
+priv fn Proxy.create_for_id(factory: Proxy, id: u32, interface: wayland.Interface) -> Proxy needs { std.Unsafe, wayland.C } {
+    let p = Proxy.allocate(factory, interface, factory.version())
+    if p.is_null() { return p }
+    p.object().set_id(id)
+    if !factory.display().objects().insert_at(0, id, p.at) {
+        wayland.C.free(p.at)
+        return Proxy { at: 0 }
+    }
+    p.attach(factory.queue())
+    p
+}
+
+/// A proxy with a new id that the server does not know about. Requests that create an object make
+/// one themselves, so only old code needs this. A null proxy sets `errno`.
+pub fn Proxy.create(factory: Proxy, interface: wayland.Interface) -> Proxy needs { std.Unsafe, wayland.C } {
+    let d = factory.display()
+    d.lock()
+    let p = Proxy.create_locked(factory, interface, factory.version())
+    d.unlock()
+    p
+}
+
+/// Destroys the proxy for the program. Its memory goes with the last event that refers to it.
+/// Locked.
+priv fn Proxy.destroy_locked(p: Proxy) needs { std.Unsafe, wayland.C } {
+    if p.has(WRAPPER) { wayland.die(c"Tried to destroy wrapper with wl_proxy_destroy()\n") }
+
+    let objects = p.display().objects()
+    if p.has(ID_DELETED) {
+        objects.remove(p.id())
+    } else if p.id() < wayland.SERVER_ID_START {
+        // The id is in use until the server's `delete_id` event.
+        let _ = objects.insert_at(wayland.MAP_ENTRY_ZOMBIE, p.id(), Zombie.create(p.interface()).at)
+    } else {
+        let _ = objects.insert_at(0, p.id(), 0)
+    }
+
+    p.set_flags(p.flags() | DESTROYED)
+    p.detach()
+    p.unref()
+}
+
+/// Destroys the proxy. The server's object lives on unless a destructor request was sent for it.
+pub fn Proxy.destroy(p: Proxy) needs { std.Unsafe, wayland.C } {
+    let d = p.display()
+    d.lock()
+    p.destroy_locked()
+    d.unlock()
+}
+
+/// Has events call the C functions in the table at `implementation`, one per event, with `data` and
+/// the proxy as their first arguments. False means the proxy had a listener already.
+pub fn Proxy.add_listener(p: Proxy, implementation: u64, data: u64) -> bool needs { std.Unsafe, wayland.C } {
+    p.add_dispatcher(0, implementation, data)
+}
+
+/// Has events call the one C function at `dispatcher`, a `wl_dispatcher_func_t`, which gets
+/// `implementation` as its first argument. False means the proxy had a listener already.
+pub fn Proxy.add_dispatcher(p: Proxy, dispatcher: u64, implementation: u64, data: u64) -> bool needs { std.Unsafe, wayland.C } {
+    if p.has(WRAPPER) { wayland.die(c"Proxy %p is a wrapper\n", p.at) }
+    if p.listener() != 0 || p.dispatcher() != 0 {
+        wayland.log(c"proxy %p already has listener\n", p.at)
+        return false
+    }
+    p.object().set_implementation(implementation)
+    p.set_dispatcher(dispatcher)
+    p.set_user_data(data)
+    true
+}
+
+/// Has [[Proxy.marshal]] destroy the proxy in the same step, before another thread can queue an
+/// event for it.
+pub const MARSHAL_DESTROY: u32 = 1
+
+/// Sends request `opcode`. `args` is the address of an array of [[wayland.Argument]] slots. If
+/// `interface` is not null, the request creates an object: its new-id slot is filled in and the new
+/// proxy returned. A request that fails to send fails the display.
+pub fn Proxy.marshal(p: Proxy, opcode: u32, interface: wayland.Interface, version: u32, flags: u32, args: u64) -> Proxy needs { std.Unsafe, wayland.C } {
+    let d = p.display()
+    d.lock()
+    let created = p.marshal_locked(opcode, interface, version, flags, args)
+    d.unlock()
+    created
+}
+
+/// Sends request `opcode` with these arguments and returns the object it creates, if there is one.
+/// Protocols fix the interface of new objects, except where a request like `wl_registry.bind` has
+/// `interface` and `version` choose it. Otherwise the version is that of `p`.
+///
+/// The scanner writes a function around this for every request.
+pub fn Proxy.send_request(p: Proxy, opcode: u32, args: [wayland.Value], flags: u32 = 0, interface: wayland.Interface = wayland.NO_INTERFACE, version: u32 = 0) -> Proxy needs { std.Unsafe, wayland.C } {
+    let created = if interface == wayland.NO_INTERFACE { p.interface().method(opcode).created_type() } else { interface }
+    wayland.with_words(args) { words => p.request(opcode, words, created, flags, version) }
+}
+
+/// [[Proxy.send_request]] with one word for each argument. A number crosses with `.to_u64()`, a
+/// string, object or array as its address, and a new id as 0. `interface` is that of the new object,
+/// or null for none, and `version` its version, or 0 for that of `p`.
+pub fn Proxy.request(p: Proxy, opcode: u32, args: [u64], interface: wayland.Interface = wayland.NO_INTERFACE, flags: u32 = 0, version: u32 = 0) -> Proxy needs { std.Unsafe, wayland.C } requires args.len() <= wayland.MAX_ARGS {
+    let d = p.display()
+    d.lock()
+    let _ = wayland.C.copy_words(d.request_args(), args, args.len() * wayland.ARGUMENT_SIZE)
+    let new_version = if version == 0 { p.version() } else { version }
+    let created = p.marshal_locked(opcode, interface, new_version, flags, d.request_args())
+    d.unlock()
+    created
+}
+
+priv fn Proxy.marshal_locked(p: Proxy, opcode: u32, interface: wayland.Interface, version: u32, flags: u32, args: u64) -> Proxy needs { std.Unsafe, wayland.C } {
+    let created = p.send(opcode, interface, version, args)
+    if flags & MARSHAL_DESTROY != 0 { p.destroy_locked() }
+    created
+}
+
+/// Makes the new object, if there is one, and sends the request. Locked.
+priv fn Proxy.send(p: Proxy, opcode: u32, interface: wayland.Interface, version: u32, args: u64) -> Proxy needs { std.Unsafe, wayland.C } {
+    let d = p.display()
+    let message = p.interface().method(opcode)
+    let signature = message.decode_signature()
+    let created = Proxy { at: 0 }
+    if interface.at != 0 {
+        created = p.create_outgoing(signature, args, interface, version)
+        if created.is_null() { return created }
+    }
+    if d.last_error() != 0 { return created }
+
+    let c = wayland.Closure.marshal(p.object(), opcode, args, message, signature)
+    if c.is_null() {
+        wayland.log(c"Error marshalling request for %s.%s: %s\n", p.interface().name(), message.name(), wayland.C.strerror(wayland.errno()))
+        d.fail_with(wayland.errno())
+        return created
+    }
+    if tracing() {
+        let queue_name = if p.queue().is_null() { 0 } else { p.queue().name() }
+        c.print(p.object(), wayland.Trace { sent: true, discarded: false, ids_are_objects: false, queue_name })
+    }
+    if !c.send(d.connection()) {
+        wayland.log(c"Error sending request for %s.%s: %s\n", p.interface().name(), message.name(), wayland.C.strerror(wayland.errno()))
+        d.fail_with(wayland.errno())
+    }
+    c.destroy()
+    created
+}
+
+/// Whether `WAYLAND_DEBUG` asked for a trace when a display was connected.
+priv fn tracing() -> bool needs { std.Unsafe, wayland.C } { wayland.C.debug_client_at().read() != 0 }
+
+/// Makes the proxy a request creates and puts it into the request's new-id slot. Locked.
+priv fn Proxy.create_outgoing(p: Proxy, s: wayland.Signature, args: u64, interface: wayland.Interface, version: u32) -> Proxy needs { std.Unsafe, wayland.C } {
+    let created = Proxy { at: 0 }
+    for i in 0..s.count {
+        if s.types[i] != .NewId { continue }
+        created = Proxy.create_locked(p, interface, version)
+        if created.is_null() { return created }
+        wayland.Argument { at: args + i * wayland.ARGUMENT_SIZE }.set_address(created.at)
+    }
+    created
+}
+
+/// Handles `wl_display.error`.
+@c_fn("wl_client_on_error")
+pub fn on_error(data: u64, display: u64, object: u64, code: u32, message: u64) {
+    provide { std.Unsafe, wayland.C } {
+        let d = Display { at: display }
+        if object == 0 {
+            wayland.log(c"[destroyed object]: error %d: %s\n", code.to_u64(), message)
+            d.fail_with_protocol_error(ProtocolError { code, interface: wayland.NO_INTERFACE, id: 0 })
+        } else {
+            let p = Proxy { at: object }
+            wayland.log(c"%s#%u: error %d: %s\n", p.interface().name(), p.id().to_u64(), code.to_u64(), message)
+            d.fail_with_protocol_error(ProtocolError { code, interface: p.interface(), id: p.id() })
+        }
+    }
+}
+
+/// Handles `wl_display.delete_id`.
+@c_fn("wl_client_on_delete_id")
+pub fn on_delete_id(data: u64, display: u64, id: u32) {
+    provide { std.Unsafe, wayland.C } {
+        let d = Display { at: display }
+        d.lock()
+        let object = d.objects().lookup(id)
+        if d.objects().is_zombie(id) {
+            wayland.C.free(object)
+            d.objects().remove(id)
+        } else if object != 0 {
+            let p = Proxy { at: object }
+            p.set_flags(p.flags() | ID_DELETED)
+        } else {
+            wayland.log(c"error: received delete_id for unknown id (%u)\n", id.to_u64())
+        }
+        d.unlock()
+    }
+}
+
+/// The room for a path in a `struct sockaddr_un`.
+priv const MAX_PATH: u64 = 108
+
+/// Connects to the socket `name`, a C string. A relative name is looked up in `XDG_RUNTIME_DIR`.
+/// 0 stands for `WAYLAND_DISPLAY`, and then for `wayland-0`. -1 sets `errno`.
+priv fn connect_to_socket(name: u64) -> i32 needs { std.Unsafe, wayland.C } {
+    let path = name
+    if path == 0 { path = wayland.C.getenv(c"WAYLAND_DISPLAY") }
+    if path == 0 { path = c"wayland-0".as_ptr() }
+    let absolute = wayland.load<u8>(path, 0) == '/'
+
+    let dir = wayland.C.getenv(c"XDG_RUNTIME_DIR")
+    if !absolute && (dir == 0 || wayland.load<u8>(dir, 0) != '/') {
+        wayland.log(c"error: XDG_RUNTIME_DIR is invalid or not set in the environment.\n")
+        wayland.set_errno(ENOENT)
+        return -1
+    }
+
+    let fd = wayland.socket_cloexec(wayland.AF_UNIX, wayland.SOCK_STREAM, 0)
+    if fd < 0 { return -1 }
+
+    let addr = std.bytes.Bytes.new()
+    addr.push_u16_le(wayland.AF_UNIX.to_u16())
+    if !absolute {
+        wayland.push_c(mut addr, dir)
+        addr.push_byte('/')
+    }
+    wayland.push_c(mut addr, path)
+    addr.push_byte('\0')
+
+    if addr.len() - 2 > MAX_PATH {
+        if absolute {
+            wayland.log(c"error: socket path \"%s\" plus null terminator exceeds %i bytes\n", path, MAX_PATH)
+        } else {
+            wayland.log(c"error: socket path \"%s/%s\" plus null terminator exceeds %i bytes\n", dir, path, MAX_PATH)
+        }
+        let _ = wayland.C.close(fd)
+        wayland.set_errno(ENAMETOOLONG)
+        return -1
+    }
+    if wayland.C.connect(fd, addr, addr.len().to_u32()) < 0 {
+        let _ = wayland.C.close(fd)
+        return -1
+    }
+    fd
+}
+
+/// Talks to the server over the open socket `fd`, which the display then owns. On failure `fd` is
+/// closed and the display is null.
+pub fn Display.connect_to_fd(fd: i32) -> Display needs { std.Unsafe, wayland.C } {
+    if wayland.debug_requested("client") { wayland.C.debug_client_at().write(1) }
+
+    let none = Display { at: 0 }
+    let d = Display { at: wayland.zalloc(DISPLAY_SIZE) }
+    if d.is_null() {
+        let _ = wayland.C.close(fd)
+        return none
+    }
+    wayland.store(d.at, 136, fd)
+    d.objects().init(wayland.CLIENT_SIDE)
+    d.default_queue().init(d, c"Default Queue".as_ptr())
+    d.own_queue().init(d, c"Display Queue".as_ptr())
+    let _ = wayland.C.pthread_mutex_init(d.mutex(), 0)
+    let _ = wayland.C.pthread_cond_init(d.read_done(), 0)
+
+    if !d.setup() {
+        let _ = wayland.C.pthread_mutex_destroy(d.mutex())
+        let _ = wayland.C.pthread_cond_destroy(d.read_done())
+        d.objects().release()
+        wayland.C.free(d.default_queue().name())
+        wayland.C.free(d.own_queue().name())
+        let _ = wayland.C.close(fd)
+        wayland.C.free(d.at)
+        return none
+    }
+    d
+}
+
+/// Fills in the display's own proxy and opens the connection.
+priv fn Display.setup(d: Display) -> bool needs { std.Unsafe, wayland.C } {
+    // Id 0 is null, and the display is id 1.
+    if !d.objects().insert_at(0, 0, 0) { return false }
+    let object = d.proxy().object()
+    object.set_id(d.objects().insert_new(0, d.at))
+    if object.id() == 0 { return false }
+
+    wayland.store(d.handlers(), 0, wayland.C.client_on_error_at().raw())
+    wayland.store(d.handlers(), 8, wayland.C.client_on_delete_id_at().raw())
+    object.set_interface(wayland.display_interface())
+    object.set_implementation(d.handlers())
+    // The version stays 0. Proxies from code older than versions inherit it, and that is how
+    // libraries can tell that a version is unknown.
+    d.proxy().set_display(d)
+    d.proxy().set_user_data(d.at)
+    d.proxy().set_refs(1)
+    d.proxy().queue_link().init()
+    wayland.store(d.at, 32, d.default_queue().at)
+
+    let connection = wayland.Connection.create(d.fd(), 0)
+    wayland.store(d.at, 96, connection.at)
+    connection.at != 0
+}
+
+/// Connects to a server: over the descriptor in `WAYLAND_SOCKET` if that is set, or else to the
+/// socket `name`, a C string. 0 stands for `WAYLAND_DISPLAY`, and then for `wayland-0`. A null
+/// display sets `errno`.
+pub fn Display.connect(name: u64 = 0) -> Display needs { std.Unsafe, wayland.C } {
+    let none = Display { at: 0 }
+    let inherited = wayland.C.getenv(c"WAYLAND_SOCKET")
+    let fd: i32 = -1
+    if inherited == 0 {
+        fd = connect_to_socket(name)
+        if fd < 0 { return none }
+    } else {
+        let before = wayland.errno()
+        wayland.set_errno(0)
+        let end: [u64; 1] = [0]
+        fd = wayland.C.strtol(inherited, mut end, 10).to_i32()
+        if wayland.errno() != 0 || end[0] == inherited || wayland.load<u8>(end[0], 0) != 0 { return none }
+        wayland.set_errno(before)
+        if !wayland.set_cloexec(fd) && wayland.errno() == EBADF { return none }
+        // Child processes must not take the descriptor for theirs.
+        let _ = wayland.C.unsetenv(c"WAYLAND_SOCKET")
+    }
+    Display.connect_to_fd(fd)
+}
+
+/// Closes the connection and frees the display. Destroy its proxies and queues first.
+pub fn Display.disconnect(d: Display) needs { std.Unsafe, wayland.C } {
+    let _ = d.connection().destroy()
+    d.objects().for_each { entry =>
+        if entry.flags & wayland.MAP_ENTRY_ZOMBIE != 0 { wayland.C.free(entry.data) }
+        true
+    }
+    d.objects().release()
+    d.default_queue().release()
+    wayland.C.free(d.default_queue().name())
+    d.own_queue().release()
+    wayland.C.free(d.own_queue().name())
+    let _ = wayland.C.pthread_mutex_destroy(d.mutex())
+    let _ = wayland.C.pthread_cond_destroy(d.read_done())
+    let _ = wayland.C.close(d.fd())
+    wayland.C.free(d.at)
+}
+
+/// Waits until the server has handled every request so far, dispatching the events on `q`. Returns
+/// how many events the last step dispatched. -1 sets `errno`.
+pub fn Display.roundtrip_queue(d: Display, q: EventQueue) -> i32 needs { wayland.Native } {
+    // The callback's listener table, and whether it was called.
+    let memory = wayland.zalloc(16)
+    if memory == 0 { return -1 }
+    defer wayland.C.free(memory)
+    wayland.store(memory, 0, wayland.C.client_on_sync_at().raw())
+
+    // The wrapper puts the callback on `q` from the start, so no other thread can dispatch it.
+    let wrapper = d.proxy().create_wrapper()
+    if wrapper.is_null() { return -1 }
+    wrapper.set_queue(q)
+    let callback = wrapper.request(wayland.DISPLAY_SYNC, [0], wayland.callback_interface())
+    wrapper.destroy_wrapper()
+    if callback.is_null() { return -1 }
+
+    let _ = callback.add_listener(memory, memory + 8)
+    let count: i32 = 0
+    while wayland.load<u64>(memory, 8) == 0 && count >= 0 { count = d.dispatch_queue(q) }
+    if wayland.load<u64>(memory, 8) == 0 { callback.destroy() }
+    count
+}
+
+/// Handles `wl_callback.done` for [[Display.roundtrip_queue]].
+@c_fn("wl_client_on_sync")
+pub fn on_sync(done: u64, callback: u64, serial: u32) {
+    provide { std.Unsafe, wayland.C } {
+        wayland.store<u64>(done, 0, 1)
+        Proxy { at: callback }.destroy()
+    }
+}
+
+/// [[Display.roundtrip_queue]] on the default queue.
+pub fn Display.roundtrip(d: Display) -> i32 needs { wayland.Native } { d.roundtrip_queue(d.default_queue()) }
+
+/// Takes one event off the connection, which has `len` bytes, and queues it. Returns the event's
+/// size, or 0 when part of it is still missing. -1 sets `errno`. Locked.
+priv fn Display.queue_event(d: Display, len: i32) -> i32 needs { std.Unsafe, wayland.C } {
+    let header = d.connection().header()
+    let size = header.size.to_i32()
+
+    // A larger event could never arrive whole, and polling would spin.
+    if header.size.to_u64() > wayland.MAX_MESSAGE_SIZE {
+        wayland.log(c"Message length %u exceeds limit %d\n", header.size.to_u64(), wayland.MAX_MESSAGE_SIZE)
+        wayland.set_errno(wayland.E2BIG)
+        return -1
+    }
+    if len < size { return 0 }
+
+    let object = d.objects().lookup(header.id)
+    if object == 0 || d.objects().is_zombie(header.id) {
+        let fds = Zombie { at: object }.fds(header.opcode)
+        if tracing() { wayland.print_discarded(header, object != 0, fds) }
+        if fds > 0 { d.connection().close_fds_in(fds.to_u64()) }
+        d.connection().consume(header.size.to_u64())
+        return size
+    }
+
+    let p = Proxy { at: object }
+    if header.opcode >= p.interface().event_count().to_u32() {
+        wayland.log(c"interface '%s' has no event %u\n", p.interface().name(), header.opcode.to_u64())
+        return -1
+    }
+    let c = d.connection().demarshal(header.size.to_u64(), d.objects(), p.interface().event(header.opcode))
+    if c.is_null() { return -1 }
+    if !p.create_incoming(c) || !c.lookup_objects(d.objects()) {
+        c.destroy()
+        return -1
+    }
+
+    // The event keeps its proxies alive until it is dispatched.
+    c.set_proxy(p.at)
+    each_proxy(c) { used, _ => used.keep() }
+    p.keep()
+    let q = if p == d.proxy() { d.own_queue() } else { p.queue() }
+    if q.is_null() { wayland.die(c"Tried to add event to destroyed queue\n") }
+    q.events().prev().insert(c.link())
+    size
+}
+
+/// Counts one more use of the proxy. Locked.
+@inline(always) priv fn Proxy.keep(p: Proxy) needs { std.Unsafe } { p.set_refs(p.refs() + 1) }
+
+/// Makes proxies for the objects an event creates. False sets `errno`. Locked.
+priv fn Proxy.create_incoming(sender: Proxy, c: wayland.Closure) -> bool needs { std.Unsafe, wayland.C } {
+    let s = c.signature()
+    for i in 0..s.count {
+        if s.types[i] != .NewId { continue }
+        let created = Proxy.create_for_id(sender, c.arg(i).word(), c.message().type_at(i))
+        if created.is_null() { return false }
+        c.arg(i).set_address(created.at)
+    }
+    true
+}
+
+/// Takes the first event off `q`. Arguments that were destroyed since it was queued become null.
+/// Locked.
+priv fn EventQueue.take(q: EventQueue) -> wayland.Closure needs { std.Unsafe, wayland.C } {
+    let c = wayland.Closure.from_link(q.events().next())
+    c.link().remove()
+    each_proxy(c) { used, slot =>
+        if used.has(DESTROYED) {
+            used.unref()
+            slot.set_address(0)
+        }
+    }
+    c
+}
+
+/// Whether the program wants events for the proxy to call it.
+@inline(always) priv fn Proxy.has_listener(p: Proxy) -> bool needs { std.Unsafe } { p.dispatcher() != 0 || p.listener() != 0 }
+
+/// Shows an event in the trace, if there is one.
+priv fn EventQueue.trace(q: EventQueue, c: wayland.Closure, fate: Fate) needs { std.Unsafe, wayland.C } {
+    if !tracing() { return }
+    let object = Proxy { at: c.proxy() }.object()
+    c.print(object, wayland.Trace { sent: false, discarded: fate is .Discarded, ids_are_objects: true, queue_name: q.name() })
+}
+
+@derive(Copy)
+priv enum Fate {
+    Handled
+    /// Nobody gets to see the event.
+    Discarded
+}
+
+/// Calls the handler of the first event on `q`. Locked, but the handler runs unlocked.
+priv fn Display.dispatch_event(d: Display, q: EventQueue) needs { wayland.Native } {
+    let c = q.take()
+    let p = Proxy { at: c.proxy() }
+    if p.has(DESTROYED) || !p.has_listener() {
+        q.trace(c, .Discarded)
+    } else {
+        q.trace(c, .Handled)
+        d.unlock()
+        if p.dispatcher() != 0 {
+            c.dispatch(p.dispatcher(), p.object(), c.opcode())
+        } else {
+            c.invoke(p.object(), c.opcode(), p.user_data())
+        }
+        d.lock()
+    }
+    drop_event(c)
+}
+
+/// Reads events for every thread, or waits for the thread that does. False sets `errno`. Locked.
+priv fn Display.read_locked(d: Display) -> bool needs { std.Unsafe, wayland.C } {
+    d.set_readers(d.readers() - 1)
+    if d.readers() != 0 {
+        let serial = d.read_serial()
+        while d.read_serial() == serial { let _ = wayland.C.pthread_cond_wait(d.read_done(), d.mutex()) }
+        if d.last_error() != 0 {
+            wayland.set_errno(d.last_error())
+            return false
+        }
+        return true
+    }
+
+    let left = d.connection().read()
+    if left == -1 && wayland.errno() == wayland.EAGAIN {
+        d.wake_readers()
+        return true
+    }
+    // The server hung up.
+    if left == 0 { wayland.set_errno(EPIPE) }
+    if left <= 0 {
+        d.fail_with(wayland.errno())
+        return false
+    }
+    while left >= 8 {
+        let size = d.queue_event(left)
+        if size == -1 {
+            d.fail_with(wayland.errno())
+            return false
+        }
+        if size == 0 { break }
+        left -= size
+    }
+    d.wake_readers()
+    true
+}
+
+/// Gives up a claim to read. Locked.
+priv fn Display.cancel_locked(d: Display) needs { std.Unsafe, wayland.C } {
+    d.set_readers(d.readers() - 1)
+    if d.readers() == 0 { d.wake_readers() }
+}
+
+/// Reads from the connection into the queues, without dispatching anything. Every thread that called
+/// [[Display.prepare_read_queue]] must call this or [[Display.cancel_read]]; the last one reads and
+/// the others wait for it. False sets `errno`.
+pub fn Display.read_events(d: Display) -> bool needs { std.Unsafe, wayland.C } {
+    d.lock()
+    defer d.unlock()
+    if d.last_error() != 0 {
+        d.cancel_locked()
+        wayland.set_errno(d.last_error())
+        return false
+    }
+    d.read_locked()
+}
+
+/// Announces that this thread will read events. False sets `errno` to `EAGAIN`: `q` has events to
+/// dispatch first.
+pub fn Display.prepare_read_queue(d: Display, q: EventQueue) -> bool needs { std.Unsafe, wayland.C } {
+    d.lock()
+    defer d.unlock()
+    if !q.events().is_empty() {
+        wayland.set_errno(wayland.EAGAIN)
+        return false
+    }
+    d.set_readers(d.readers() + 1)
+    true
+}
+
+/// [[Display.prepare_read_queue]] on the default queue.
+pub fn Display.prepare_read(d: Display) -> bool needs { std.Unsafe, wayland.C } { d.prepare_read_queue(d.default_queue()) }
+
+/// Takes back [[Display.prepare_read_queue]].
+pub fn Display.cancel_read(d: Display) needs { std.Unsafe, wayland.C } {
+    d.lock()
+    d.cancel_locked()
+    d.unlock()
+}
+
+/// Dispatches the display's own events, then at most `most` events of `q`. Returns how many it
+/// dispatched. -1 sets `errno`.
+priv fn Display.dispatch_up_to(d: Display, q: EventQueue, most: Option<i32>) -> i32 needs { wayland.Native } {
+    d.lock()
+    defer d.unlock()
+    let count: i32 = 0
+    if d.last_error() == 0 {
+        while !d.own_queue().events().is_empty() && d.last_error() == 0 {
+            d.dispatch_event(d.own_queue())
+            if most is .None { count += 1 }
+        }
+        while !q.events().is_empty() && d.last_error() == 0 && (most ?? std.i32.MAX) > count {
+            d.dispatch_event(q)
+            count += 1
+        }
+    }
+    if d.last_error() == 0 { return count }
+    wayland.set_errno(d.last_error())
+    -1
+}
+
+/// Calls the handlers of the events that are on `q` already. Returns how many there were. -1 sets
+/// `errno`.
+pub fn Display.dispatch_queue_pending(d: Display, q: EventQueue) -> i32 needs { wayland.Native } { d.dispatch_up_to(q, .None) }
+
+/// Calls the handler of the first event on `q`, if there is one. Returns how many it called, 0 or 1.
+/// -1 sets `errno`.
+pub fn Display.dispatch_queue_pending_single(d: Display, q: EventQueue) -> i32 needs { wayland.Native } { d.dispatch_up_to(q, .Some(1)) }
+
+/// [[Display.dispatch_queue_pending]] on the default queue.
+pub fn Display.dispatch_pending(d: Display) -> i32 needs { wayland.Native } { d.dispatch_queue_pending(d.default_queue()) }
+
+/// [[Display.dispatch_queue_pending_single]] on the default queue.
+pub fn Display.dispatch_pending_single(d: Display) -> i32 needs { wayland.Native } { d.dispatch_queue_pending_single(d.default_queue()) }
+
+priv const POLLIN: u32 = 1
+priv const POLLOUT: u32 = 4
+
+/// Waits until the connection is readable or writable, or until `deadline` on the monotonic clock.
+/// 0 means time ran out. -1 sets `errno`.
+priv fn Display.poll(d: Display, events: u32, deadline: Option<wayland.Timespec>) -> i32 needs { std.Unsafe, wayland.C } {
+    // A `struct pollfd`: the descriptor, and 16 bits each for what to wait for and what happened.
+    let fds: [u32; 2] = [d.fd().to_u32(), events]
+    loop {
+        let ready = if deadline is .Some(end) {
+            let left = end.sub_saturating(wayland.Timespec.now(wayland.CLOCK_MONOTONIC))
+            wayland.C.ppoll(mut fds, 1, mut left, 0)
+        } else {
+            wayland.C.ppoll_forever(mut fds, 1, 0, 0)
+        }
+        if ready != -1 || wayland.errno() != wayland.EINTR { break ready }
+    }
+}
+
+/// Sends what is buffered and reads events, waiting for them until `deadline`. 1 means that `q` may
+/// have some now, and 0 that time ran out. -1 sets `errno`.
+priv fn Display.fill_queues(d: Display, q: EventQueue, deadline: Option<wayland.Timespec>) -> i32 needs { std.Unsafe, wayland.C } {
+    if !d.prepare_read_queue(q) { return 1 }
+    while d.flush() == -1 {
+        // With a lost connection, go on: the server may have sent an error that explains it.
+        if wayland.errno() == EPIPE { break }
+        let ready: i32 = if wayland.errno() == wayland.EAGAIN { d.poll(POLLOUT, deadline) } else { -1 }
+        if ready <= 0 {
+            d.cancel_read()
+            return ready
+        }
+    }
+    let ready = d.poll(POLLIN, deadline)
+    if ready <= 0 {
+        d.cancel_read()
+        return ready
+    }
+    if d.read_events() { 1 } else { -1 }
+}
+
+/// The time `timeout` from now.
+priv fn deadline_in(timeout: Option<wayland.Timespec>) -> Option<wayland.Timespec> needs { wayland.C } {
+    timeout.map { move t => wayland.Timespec.now(wayland.CLOCK_MONOTONIC).add(t) }
+}
+
+/// Sends what is buffered and dispatches `q`, waiting up to `timeout` for events, or as long as it
+/// takes. Returns how many events it dispatched; 0 means time ran out. -1 sets `errno`.
+pub fn Display.dispatch_queue_timeout(d: Display, q: EventQueue, timeout: Option<wayland.Timespec>) -> i32 needs { wayland.Native } {
+    let deadline = deadline_in(timeout)
+    loop {
+        let ready = d.fill_queues(q, deadline)
+        if ready <= 0 { break ready }
+        // What arrived may be no whole event for `q`, and then there is more to wait for.
+        let count = d.dispatch_queue_pending(q)
+        if count != 0 { break count }
+    }
+}
+
+/// An event for an object that has no listener. The scanner writes types that say what is in it, such
+/// as [[RegistryEvent]].
+pub struct Event {
+    pub proxy: Proxy
+    /// The name of the proxy's interface.
+    pub interface: str
+    pub opcode: u32
+    /// Objects that this program has destroyed are 0.
+    pub args: Vec<wayland.Value>
+}
+
+/// Closes the descriptors in an event that the program does not handle.
+pub fn Event.close_fds(e: Event) needs { wayland.C } { wayland.close_fds(e.args) }
+
+/// Takes the next event out of `queue`, or out of the default queue if that is null. This sends what
+/// is buffered and waits for an event, for up to `timeout` milliseconds, or for as long as it takes
+/// if that is negative. Objects with a listener still get their events through that.
+///
+/// Nothing comes back when time ran out or the connection failed, which [[Display.error]] can tell.
+pub fn Display.next_event(d: Display, timeout: i32 = -1, queue: EventQueue = EventQueue { at: 0 }) -> Option<Event> needs { wayland.Native } {
+    let q = if queue.is_null() { d.default_queue() } else { queue }
+    let deadline: Option<wayland.Timespec> = if timeout < 0 { .None } else { .Some(wayland.Timespec.now(wayland.CLOCK_MONOTONIC).add_ms(timeout.to_i64())) }
+    loop {
+        if d.take_event(q) is .Some(event) { break .Some(event) }
+        if d.error() != 0 || d.fill_queues(q, deadline) <= 0 { break .None }
+    }
+}
+
+/// The first event on `q` for an object without a listener. Those before it go to their listeners.
+priv fn Display.take_event(d: Display, q: EventQueue) -> Option<Event> needs { wayland.Native } {
+    d.lock()
+    defer d.unlock()
+    while d.last_error() == 0 && !d.own_queue().events().is_empty() { d.dispatch_event(d.own_queue()) }
+    while d.last_error() == 0 && !q.events().is_empty() {
+        let p = Proxy { at: wayland.Closure.from_link(q.events().next()).proxy() }
+        if p.has(DESTROYED) || p.has_listener() {
+            d.dispatch_event(q)
+            continue
+        }
+        let c = q.take()
+        q.trace(c, .Handled)
+        let interface = wayland.c_text(p.interface().name()) ?? ""
+        let event = Event { proxy: p, interface, opcode: c.opcode(), args: c.values() }
+        drop_event(c)
+        return .Some(event)
+    }
+    .None
+}
+
+/// [[Display.dispatch_queue_timeout]] on the default queue.
+pub fn Display.dispatch_timeout(d: Display, timeout: Option<wayland.Timespec>) -> i32 needs { wayland.Native } {
+    d.dispatch_queue_timeout(d.default_queue(), timeout)
+}
+
+/// Sends what is buffered and dispatches `q`, waiting for events if it is empty. Returns how many
+/// events it dispatched. -1 sets `errno`.
+pub fn Display.dispatch_queue(d: Display, q: EventQueue) -> i32 needs { wayland.Native } {
+    let count = d.dispatch_queue_timeout(q, .None)
+    if count == 0 { wayland.die(c"wl_display_dispatch_queue: another thread dispatched the same queue\n") }
+    count
+}
+
+/// [[Display.dispatch_queue]] on the default queue.
+pub fn Display.dispatch(d: Display) -> i32 needs { wayland.Native } { d.dispatch_queue(d.default_queue()) }
+
+/// The `errno` value the display failed with, or 0. `EPROTO` means [[Display.protocol_error]] knows
+/// more. A failed display can only be disconnected.
+pub fn Display.error(d: Display) -> i32 needs { std.Unsafe, wayland.C } {
+    d.lock()
+    defer d.unlock()
+    d.last_error()
+}
+
+/// The error the server sent, if it sent one.
+pub fn Display.protocol_error(d: Display) -> ProtocolError needs { std.Unsafe, wayland.C } {
+    d.lock()
+    defer d.unlock()
+    ProtocolError { code: wayland.load(d.at, 112), interface: wayland.Interface { at: wayland.load(d.at, 120) }, id: wayland.load(d.at, 128) }
+}
+
+/// Sends what is buffered and returns how many bytes went out. -1 sets `errno`; with `EAGAIN`, call
+/// it again once the descriptor is writable.
+pub fn Display.flush(d: Display) -> i32 needs { std.Unsafe, wayland.C } {
+    d.lock()
+    defer d.unlock()
+    if d.last_error() != 0 {
+        wayland.set_errno(d.last_error())
+        return -1
+    }
+    let sent = d.connection().flush()
+    // A lost connection does not fail the display yet, so an error from the server can be read.
+    if sent < 0 && wayland.errno() != wayland.EAGAIN && wayland.errno() != EPIPE { d.fail_with(wayland.errno()) }
+    sent
+}
+
+/// Limits the connection's buffers to `size` bytes, rounded up to a power of two. 0, the default,
+/// lets them grow.
+pub fn Display.set_max_buffer_size(d: Display, size: u64) needs { std.Unsafe, wayland.C } { d.connection().set_max_buffer_size(size) }
+
+/// Sends the proxy's future events to `q`, or to the default queue when that is null.
+pub fn Proxy.set_queue(p: Proxy, q: EventQueue) needs { std.Unsafe, wayland.C } {
+    let d = p.display()
+    d.lock()
+    if !q.is_null() && q.display() != d { wayland.die(c"Proxy and queue point to different wl_displays") }
+    p.queue_link().remove()
+    p.attach(if q.is_null() { d.default_queue() } else { q })
+    d.unlock()
+}
+
+/// A copy of the proxy that only sends requests. Setting its queue decides where the events of the
+/// objects it creates go, before another thread can dispatch them. A null one means memory ran out.
+pub fn Proxy.create_wrapper(p: Proxy) -> Proxy needs { std.Unsafe, wayland.C } {
+    let d = p.display()
+    d.lock()
+    defer d.unlock()
+    let wrapper = Proxy.allocate(p, p.interface(), p.version())
+    if wrapper.is_null() { return wrapper }
+    wrapper.object().set_id(p.id())
+    wrapper.set_flags(WRAPPER)
+    wrapper.attach(p.queue())
+    wrapper
+}
+
+/// Destroys a proxy from [[Proxy.create_wrapper]].
+pub fn Proxy.destroy_wrapper(p: Proxy) needs { std.Unsafe, wayland.C } {
+    if !p.has(WRAPPER) { wayland.die(c"Tried to destroy non-wrapper proxy with wl_proxy_wrapper_destroy\n") }
+    if p.refs() != 1 { wayland.die(c"Expected proxy wrapper's refcount to be 1\n") }
+    let d = p.display()
+    d.lock()
+    p.queue_link().remove()
+    d.unlock()
+    wayland.C.free(p.at)
+}

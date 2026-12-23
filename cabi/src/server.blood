@@ -1,0 +1,535 @@
+// The C entry points of wayland-server-core.h, except for event loops and signals. The variadic ones
+// are in native/server-varargs.c.
+namespace wayland.cabi
+
+@export("wl_display_create")
+pub fn wl_display_create() -> wayland.server.Display {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { wayland.server.Display.create() }
+    }
+}
+
+@export("wl_display_destroy")
+pub fn wl_display_destroy(display: wayland.server.Display) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { display.destroy() }
+    }
+}
+
+@export("wl_display_get_event_loop")
+pub fn wl_display_get_event_loop(display: wayland.server.Display) -> wayland.server.EventLoop {
+    provide { std.Unsafe } { display.event_loop() }
+}
+
+@export("wl_display_add_socket")
+pub fn wl_display_add_socket(display: wayland.server.Display, name: u64) -> i32 {
+    provide { std.Unsafe, wayland.C } { status(display.add_socket(name)) }
+}
+
+@export("wl_display_add_socket_auto")
+pub fn wl_display_add_socket_auto(display: wayland.server.Display) -> u64 {
+    provide { std.Unsafe, wayland.C } { display.add_socket_auto() }
+}
+
+@export("wl_display_add_socket_fd")
+pub fn wl_display_add_socket_fd(display: wayland.server.Display, sock_fd: i32) -> i32 {
+    provide { std.Unsafe, wayland.C } { status(display.add_socket_fd(sock_fd)) }
+}
+
+@export("wl_display_remove_socket_fd")
+pub fn wl_display_remove_socket_fd(display: wayland.server.Display, sock_fd: i32) -> i32 {
+    provide { std.Unsafe, wayland.C } { status(display.remove_socket_fd(sock_fd)) }
+}
+
+@export("wl_display_terminate")
+pub fn wl_display_terminate(display: wayland.server.Display) {
+    provide { std.Unsafe, wayland.C } { display.terminate() }
+}
+
+@export("wl_display_run")
+pub fn wl_display_run(display: wayland.server.Display) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { display.run() }
+    }
+}
+
+@export("wl_display_flush_clients")
+pub fn wl_display_flush_clients(display: wayland.server.Display) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { display.flush_clients() }
+    }
+}
+
+@export("wl_display_destroy_clients")
+pub fn wl_display_destroy_clients(display: wayland.server.Display) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { display.destroy_clients() }
+    }
+}
+
+@export("wl_display_set_default_max_buffer_size")
+pub fn wl_display_set_default_max_buffer_size(display: wayland.server.Display, max_buffer_size: u64) {
+    provide { std.Unsafe } { display.set_default_max_buffer_size(max_buffer_size) }
+}
+
+@export("wl_display_get_serial")
+pub fn wl_display_get_serial(display: wayland.server.Display) -> u32 {
+    provide { std.Unsafe } { display.serial() }
+}
+
+@export("wl_display_next_serial")
+pub fn wl_display_next_serial(display: wayland.server.Display) -> u32 {
+    provide { std.Unsafe } { display.next_serial() }
+}
+
+@export("wl_display_add_destroy_listener")
+pub fn wl_display_add_destroy_listener(display: wayland.server.Display, listener: wayland.server.Listener) {
+    provide { std.Unsafe } { display.add_destroy_listener(listener) }
+}
+
+@export("wl_display_add_client_created_listener")
+pub fn wl_display_add_client_created_listener(display: wayland.server.Display, listener: wayland.server.Listener) {
+    provide { std.Unsafe } { display.add_client_created_listener(listener) }
+}
+
+@export("wl_display_get_destroy_listener")
+pub fn wl_display_get_destroy_listener(display: wayland.server.Display, notify: u64) -> wayland.server.Listener {
+    provide { std.Unsafe } { display.destroy_listener(notify) }
+}
+
+@export("wl_display_set_global_filter")
+pub fn wl_display_set_global_filter(display: wayland.server.Display, filter: u64, data: u64) {
+    provide { std.Unsafe } { display.set_global_filter(filter, data) }
+}
+
+@export("wl_display_get_client_list")
+pub fn wl_display_get_client_list(display: wayland.server.Display) -> wayland.List { display.client_list() }
+
+@export("wl_display_init_shm")
+pub fn wl_display_init_shm(display: wayland.server.Display) -> i32 {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { status(display.init_shm()) }
+    }
+}
+
+@export("wl_display_add_shm_format")
+pub fn wl_display_add_shm_format(display: wayland.server.Display, format: u32) -> u64 {
+    provide { std.Unsafe, wayland.C } { display.add_shm_format(format) }
+}
+
+@export("wl_display_add_protocol_logger")
+pub fn wl_display_add_protocol_logger(display: wayland.server.Display, func: u64, user_data: u64) -> wayland.server.ProtocolLogger {
+    provide { std.Unsafe, wayland.C } { display.add_protocol_logger(func, user_data) }
+}
+
+@export("wl_protocol_logger_destroy")
+pub fn wl_protocol_logger_destroy(logger: wayland.server.ProtocolLogger) {
+    provide { std.Unsafe, wayland.C } { logger.destroy() }
+}
+
+@export("wl_log_set_handler_server")
+pub fn wl_log_set_handler_server(handler: u64) {
+    provide { std.Unsafe, wayland.C } { wayland.set_log_handler(handler) }
+}
+
+@export("wl_global_create")
+pub fn wl_global_create(display: wayland.server.Display, interface: wayland.Interface, version: i32, data: u64, bind: u64) -> wayland.server.Global {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { wayland.server.Global.create(display, interface, version, data, bind) }
+    }
+}
+
+@export("wl_global_remove")
+pub fn wl_global_remove(global: wayland.server.Global) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { global.remove() }
+    }
+}
+
+@export("wl_global_destroy")
+pub fn wl_global_destroy(global: wayland.server.Global) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { global.destroy() }
+    }
+}
+
+@export("wl_global_set_withdrawn_listener")
+pub fn wl_global_set_withdrawn_listener(global: wayland.server.Global, func: u64) {
+    provide { std.Unsafe } { global.set_withdrawn_listener(func) }
+}
+
+@export("wl_global_get_interface")
+pub fn wl_global_get_interface(global: wayland.server.Global) -> wayland.Interface {
+    provide { std.Unsafe } { global.interface() }
+}
+
+@export("wl_global_get_name")
+pub fn wl_global_get_name(global: wayland.server.Global, client: wayland.server.Client) -> u32 {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { global.name(client) }
+    }
+}
+
+@export("wl_global_get_version")
+pub fn wl_global_get_version(global: wayland.server.Global) -> u32 {
+    provide { std.Unsafe } { global.version() }
+}
+
+@export("wl_global_get_display")
+pub fn wl_global_get_display(global: wayland.server.Global) -> wayland.server.Display {
+    provide { std.Unsafe } { global.display() }
+}
+
+@export("wl_global_get_user_data")
+pub fn wl_global_get_user_data(global: wayland.server.Global) -> u64 {
+    provide { std.Unsafe } { global.user_data() }
+}
+
+@export("wl_global_set_user_data")
+pub fn wl_global_set_user_data(global: wayland.server.Global, data: u64) {
+    provide { std.Unsafe } { global.set_user_data(data) }
+}
+
+@export("wl_client_create")
+pub fn wl_client_create(display: wayland.server.Display, fd: i32) -> wayland.server.Client {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { wayland.server.Client.create(display, fd) }
+    }
+}
+
+@export("wl_client_destroy")
+pub fn wl_client_destroy(client: wayland.server.Client) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { client.destroy() }
+    }
+}
+
+@export("wl_client_flush")
+pub fn wl_client_flush(client: wayland.server.Client) {
+    provide { std.Unsafe, wayland.C } { client.flush() }
+}
+
+@export("wl_client_get_display")
+pub fn wl_client_get_display(client: wayland.server.Client) -> wayland.server.Display {
+    provide { std.Unsafe } { client.display() }
+}
+
+@export("wl_client_get_link")
+pub fn wl_client_get_link(client: wayland.server.Client) -> wayland.List { client.link() }
+
+@export("wl_client_from_link")
+pub fn wl_client_from_link(link: wayland.List) -> wayland.server.Client { wayland.server.Client.from_link(link) }
+
+@export("wl_client_get_credentials")
+pub fn wl_client_get_credentials(client: wayland.server.Client, pid: u64, uid: u64, gid: u64) {
+    provide { std.Unsafe } {
+        let who = client.credentials()
+        if pid != 0 { wayland.store(pid, 0, who.pid) }
+        if uid != 0 { wayland.store(uid, 0, who.uid) }
+        if gid != 0 { wayland.store(gid, 0, who.gid) }
+    }
+}
+
+@export("wl_client_get_fd")
+pub fn wl_client_get_fd(client: wayland.server.Client) -> i32 {
+    provide { std.Unsafe } { client.fd() }
+}
+
+@export("wl_client_get_object")
+pub fn wl_client_get_object(client: wayland.server.Client, id: u32) -> wayland.server.Resource {
+    provide { std.Unsafe } { client.object(id) }
+}
+
+@export("wl_client_for_each_resource")
+pub fn wl_client_for_each_resource(client: wayland.server.Client, iterator: u64, user_data: u64) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            client.for_each_resource { r => wayland.Call.visit(iterator, r.at, user_data) == wayland.ITERATOR_CONTINUE }
+        }
+    }
+}
+
+@export("wl_client_post_no_memory")
+pub fn wl_client_post_no_memory(client: wayland.server.Client) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { client.post_no_memory() }
+    }
+}
+
+@export("wl_client_post_implementation_error_text")
+pub fn wl_client_post_implementation_error_text(client: wayland.server.Client, text: u64) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { client.post_implementation_error(text) }
+    }
+}
+
+@export("wl_client_set_max_buffer_size")
+pub fn wl_client_set_max_buffer_size(client: wayland.server.Client, max_buffer_size: u64) {
+    provide { std.Unsafe, wayland.C } { client.set_max_buffer_size(max_buffer_size) }
+}
+
+@export("wl_client_set_user_data")
+pub fn wl_client_set_user_data(client: wayland.server.Client, data: u64, dtor: u64) {
+    provide { std.Unsafe } { client.set_user_data(data, dtor) }
+}
+
+@export("wl_client_get_user_data")
+pub fn wl_client_get_user_data(client: wayland.server.Client) -> u64 {
+    provide { std.Unsafe } { client.user_data() }
+}
+
+@export("wl_client_add_destroy_listener")
+pub fn wl_client_add_destroy_listener(client: wayland.server.Client, listener: wayland.server.Listener) {
+    provide { std.Unsafe } { client.add_destroy_listener(listener) }
+}
+
+@export("wl_client_get_destroy_listener")
+pub fn wl_client_get_destroy_listener(client: wayland.server.Client, notify: u64) -> wayland.server.Listener {
+    provide { std.Unsafe } { client.destroy_listener(notify) }
+}
+
+@export("wl_client_add_destroy_late_listener")
+pub fn wl_client_add_destroy_late_listener(client: wayland.server.Client, listener: wayland.server.Listener) {
+    provide { std.Unsafe } { client.add_destroy_late_listener(listener) }
+}
+
+@export("wl_client_get_destroy_late_listener")
+pub fn wl_client_get_destroy_late_listener(client: wayland.server.Client, notify: u64) -> wayland.server.Listener {
+    provide { std.Unsafe } { client.destroy_late_listener(notify) }
+}
+
+@export("wl_client_add_resource_created_listener")
+pub fn wl_client_add_resource_created_listener(client: wayland.server.Client, listener: wayland.server.Listener) {
+    provide { std.Unsafe } { client.add_resource_created_listener(listener) }
+}
+
+@export("wl_resource_create")
+pub fn wl_resource_create(client: wayland.server.Client, interface: wayland.Interface, version: i32, id: u32) -> wayland.server.Resource {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { wayland.server.Resource.create(client, interface, version, id) }
+    }
+}
+
+@export("wl_resource_destroy")
+pub fn wl_resource_destroy(resource: wayland.server.Resource) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { resource.destroy() }
+    }
+}
+
+@export("wl_resource_set_implementation")
+pub fn wl_resource_set_implementation(resource: wayland.server.Resource, implementation: u64, data: u64, destroy: u64) {
+    provide { std.Unsafe } { resource.set_implementation(implementation, data, destroy) }
+}
+
+@export("wl_resource_set_dispatcher")
+pub fn wl_resource_set_dispatcher(resource: wayland.server.Resource, dispatcher: u64, implementation: u64, data: u64, destroy: u64) {
+    provide { std.Unsafe } { resource.set_dispatcher(dispatcher, implementation, data, destroy) }
+}
+
+@export("wl_resource_set_destructor")
+pub fn wl_resource_set_destructor(resource: wayland.server.Resource, destroy: u64) {
+    provide { std.Unsafe } { resource.set_destructor(destroy) }
+}
+
+@export("wl_resource_post_event_array")
+pub fn wl_resource_post_event_array(resource: wayland.server.Resource, opcode: u32, args: u64) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { resource.post_event(opcode, args) }
+    }
+}
+
+@export("wl_resource_queue_event_array")
+pub fn wl_resource_queue_event_array(resource: wayland.server.Resource, opcode: u32, args: u64) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { resource.queue_event(opcode, args) }
+    }
+}
+
+@export("wl_resource_post_error_text")
+pub fn wl_resource_post_error_text(resource: wayland.server.Resource, code: u32, text: u64) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { resource.post_error_text(code, text) }
+    }
+}
+
+@export("wl_resource_post_no_memory")
+pub fn wl_resource_post_no_memory(resource: wayland.server.Resource) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { resource.post_no_memory() }
+    }
+}
+
+@export("wl_resource_get_id")
+pub fn wl_resource_get_id(resource: wayland.server.Resource) -> u32 {
+    provide { std.Unsafe } { resource.id() }
+}
+
+@export("wl_resource_get_link")
+pub fn wl_resource_get_link(resource: wayland.server.Resource) -> wayland.List { resource.link() }
+
+@export("wl_resource_from_link")
+pub fn wl_resource_from_link(link: wayland.List) -> wayland.server.Resource { wayland.server.Resource.from_link(link) }
+
+@export("wl_resource_find_for_client")
+pub fn wl_resource_find_for_client(list: wayland.List, client: wayland.server.Client) -> wayland.server.Resource {
+    provide { std.Unsafe } { wayland.server.Resource.find_for_client(list, client) }
+}
+
+@export("wl_resource_get_client")
+pub fn wl_resource_get_client(resource: wayland.server.Resource) -> wayland.server.Client {
+    provide { std.Unsafe } { resource.client() }
+}
+
+@export("wl_resource_set_user_data")
+pub fn wl_resource_set_user_data(resource: wayland.server.Resource, data: u64) {
+    provide { std.Unsafe } { resource.set_user_data(data) }
+}
+
+@export("wl_resource_get_user_data")
+pub fn wl_resource_get_user_data(resource: wayland.server.Resource) -> u64 {
+    provide { std.Unsafe } { resource.user_data() }
+}
+
+@export("wl_resource_get_version")
+pub fn wl_resource_get_version(resource: wayland.server.Resource) -> i32 {
+    provide { std.Unsafe } { resource.version() }
+}
+
+@export("wl_resource_instance_of")
+pub fn wl_resource_instance_of(resource: wayland.server.Resource, interface: wayland.Interface, implementation: u64) -> i32 {
+    provide { std.Unsafe, wayland.C } { truth(resource.instance_of(interface, implementation)) }
+}
+
+@export("wl_resource_get_class")
+pub fn wl_resource_get_class(resource: wayland.server.Resource) -> u64 {
+    provide { std.Unsafe } { resource.interface().name() }
+}
+
+@export("wl_resource_get_interface")
+pub fn wl_resource_get_interface(resource: wayland.server.Resource) -> wayland.Interface {
+    provide { std.Unsafe } { resource.interface() }
+}
+
+@export("wl_resource_add_destroy_listener")
+pub fn wl_resource_add_destroy_listener(resource: wayland.server.Resource, listener: wayland.server.Listener) {
+    provide { std.Unsafe } { resource.add_destroy_listener(listener) }
+}
+
+@export("wl_resource_get_destroy_listener")
+pub fn wl_resource_get_destroy_listener(resource: wayland.server.Resource, notify: u64) -> wayland.server.Listener {
+    provide { std.Unsafe } { resource.destroy_listener(notify) }
+}
+
+@export("wl_fixes_handle_ack_global_remove")
+pub fn wl_fixes_handle_ack_global_remove(fixes: wayland.server.Resource, registry: wayland.server.Resource, global_name: u32) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { wayland.server.ack_global_remove(fixes, registry, global_name) }
+    }
+}
+
+@export("wl_shm_buffer_get")
+pub fn wl_shm_buffer_get(resource: wayland.server.Resource) -> wayland.server.ShmBuffer {
+    provide { std.Unsafe, wayland.C } { wayland.server.ShmBuffer.get(resource) }
+}
+
+@export("wl_shm_buffer_begin_access")
+pub fn wl_shm_buffer_begin_access(buffer: wayland.server.ShmBuffer) {
+    provide { std.Unsafe, wayland.C } { buffer.begin_access() }
+}
+
+@export("wl_shm_buffer_end_access")
+pub fn wl_shm_buffer_end_access(buffer: wayland.server.ShmBuffer) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { buffer.end_access() }
+    }
+}
+
+@export("wl_shm_buffer_get_data")
+pub fn wl_shm_buffer_get_data(buffer: wayland.server.ShmBuffer) -> u64 {
+    provide { std.Unsafe, wayland.C } { buffer.data() }
+}
+
+@export("wl_shm_buffer_get_stride")
+pub fn wl_shm_buffer_get_stride(buffer: wayland.server.ShmBuffer) -> i32 {
+    provide { std.Unsafe } { buffer.stride() }
+}
+
+@export("wl_shm_buffer_get_format")
+pub fn wl_shm_buffer_get_format(buffer: wayland.server.ShmBuffer) -> u32 {
+    provide { std.Unsafe } { buffer.format() }
+}
+
+@export("wl_shm_buffer_get_width")
+pub fn wl_shm_buffer_get_width(buffer: wayland.server.ShmBuffer) -> i32 {
+    provide { std.Unsafe } { buffer.width() }
+}
+
+@export("wl_shm_buffer_get_height")
+pub fn wl_shm_buffer_get_height(buffer: wayland.server.ShmBuffer) -> i32 {
+    provide { std.Unsafe } { buffer.height() }
+}
+
+@export("wl_shm_buffer_ref")
+pub fn wl_shm_buffer_ref(buffer: wayland.server.ShmBuffer) -> wayland.server.ShmBuffer {
+    provide { std.Unsafe } { buffer.ref() }
+}
+
+@export("wl_shm_buffer_unref")
+pub fn wl_shm_buffer_unref(buffer: wayland.server.ShmBuffer) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { buffer.unref() }
+    }
+}
+
+@export("wl_shm_buffer_ref_pool")
+pub fn wl_shm_buffer_ref_pool(buffer: wayland.server.ShmBuffer) -> wayland.server.ShmMemory {
+    provide { std.Unsafe } { buffer.ref_pool() }
+}
+
+@export("wl_shm_pool_unref")
+pub fn wl_shm_pool_unref(pool: wayland.server.ShmMemory) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { pool.unref() }
+    }
+}
+
+// Deprecated upstream.
+
+@export("wl_shm_buffer_create")
+pub fn wl_shm_buffer_create(client: wayland.server.Client, id: u32, width: i32, height: i32, stride: i32, format: u32) -> wayland.server.ShmBuffer { wayland.server.ShmBuffer { at: 0 } }
+
+@export("wl_client_add_resource")
+pub fn wl_client_add_resource(client: wayland.server.Client, resource: wayland.server.Resource) -> u32 {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { client.add_resource(resource) }
+    }
+}
+
+@export("wl_client_add_object")
+pub fn wl_client_add_object(client: wayland.server.Client, interface: wayland.Interface, implementation: u64, id: u32, data: u64) -> wayland.server.Resource {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { client.add_object(interface, implementation, id, data) }
+    }
+}
+
+@export("wl_client_new_object")
+pub fn wl_client_new_object(client: wayland.server.Client, interface: wayland.Interface, implementation: u64, data: u64) -> wayland.server.Resource {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { client.new_object(interface, implementation, data) }
+    }
+}
+
+@export("wl_display_add_global")
+pub fn wl_display_add_global(display: wayland.server.Display, interface: wayland.Interface, data: u64, bind: u64) -> wayland.server.Global {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { display.add_global(interface, data, bind) }
+    }
+}
+
+@export("wl_display_remove_global")
+pub fn wl_display_remove_global(display: wayland.server.Display, global: wayland.server.Global) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { display.remove_global(global) }
+    }
+}

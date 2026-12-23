@@ -1,0 +1,197 @@
+// The C entry points of wayland-private.h and wayland-os.h that upstream's unit tests call. The
+// shared libraries do not export them.
+namespace wayland.cabi
+
+/// C's way to say whether a call worked.
+priv fn status(good: bool) -> i32 { if good { 0 } else { -1 } }
+
+/// A C truth value.
+priv fn truth(b: bool) -> i32 { if b { 1 } else { 0 } }
+
+@export("wl_interface_equal")
+pub fn wl_interface_equal(a: wayland.Interface, b: wayland.Interface) -> i32 {
+    provide { std.Unsafe, wayland.C } { truth(a.equal(b)) }
+}
+
+@export("wl_message_count_arrays")
+pub fn wl_message_count_arrays(message: wayland.Message) -> i32 {
+    provide { std.Unsafe } { message.count_arrays().to_i32() }
+}
+
+@export("wl_message_get_since")
+pub fn wl_message_get_since(message: wayland.Message) -> i32 {
+    provide { std.Unsafe, wayland.C } { message.since() }
+}
+
+@export("wl_map_init")
+pub fn wl_map_init(map: wayland.ObjectMap, side: u32) {
+    provide { std.Unsafe } { map.init(side) }
+}
+
+@export("wl_map_release")
+pub fn wl_map_release(map: wayland.ObjectMap) {
+    provide { std.Unsafe, wayland.C } { map.release() }
+}
+
+@export("wl_map_insert_new")
+pub fn wl_map_insert_new(map: wayland.ObjectMap, flags: u32, data: u64) -> u32 {
+    provide { std.Unsafe, wayland.C } { map.insert_new(flags, data) }
+}
+
+@export("wl_map_insert_at")
+pub fn wl_map_insert_at(map: wayland.ObjectMap, flags: u32, id: u32, data: u64) -> i32 {
+    provide { std.Unsafe, wayland.C } { status(map.insert_at(flags, id, data)) }
+}
+
+@export("wl_map_reserve_new")
+pub fn wl_map_reserve_new(map: wayland.ObjectMap, id: u32) -> i32 {
+    provide { std.Unsafe, wayland.C } { status(map.reserve_new(id)) }
+}
+
+@export("wl_map_remove")
+pub fn wl_map_remove(map: wayland.ObjectMap, id: u32) {
+    provide { std.Unsafe } { map.remove(id) }
+}
+
+@export("wl_map_lookup")
+pub fn wl_map_lookup(map: wayland.ObjectMap, id: u32) -> u64 {
+    provide { std.Unsafe } { map.lookup(id) }
+}
+
+@export("wl_map_lookup_flags")
+pub fn wl_map_lookup_flags(map: wayland.ObjectMap, id: u32) -> u32 {
+    provide { std.Unsafe } { map.lookup_flags(id) }
+}
+
+@export("wl_map_for_each")
+pub fn wl_map_for_each(map: wayland.ObjectMap, func: u64, data: u64) {
+    provide { std.Unsafe } {
+        provide { wayland.Call } {
+            map.for_each { entry => wayland.Call.iterate(func, entry.data, data, entry.flags) == wayland.ITERATOR_CONTINUE }
+        }
+    }
+}
+
+@export("wl_connection_create")
+pub fn wl_connection_create(fd: i32, max_buffer_size: u64) -> wayland.Connection {
+    provide { std.Unsafe, wayland.C } { wayland.Connection.create(fd, max_buffer_size) }
+}
+
+@export("wl_connection_set_max_buffer_size")
+pub fn wl_connection_set_max_buffer_size(connection: wayland.Connection, max_buffer_size: u64) {
+    provide { std.Unsafe, wayland.C } { connection.set_max_buffer_size(max_buffer_size) }
+}
+
+@export("wl_connection_destroy")
+pub fn wl_connection_destroy(connection: wayland.Connection) -> i32 {
+    provide { std.Unsafe, wayland.C } { connection.destroy() }
+}
+
+@export("wl_connection_close_fds_in")
+pub fn wl_connection_close_fds_in(connection: wayland.Connection, max: i32) {
+    provide { std.Unsafe, wayland.C } { connection.close_fds_in(std.num.max(max, 0).to_u64()) }
+}
+
+@export("wl_connection_copy")
+pub fn wl_connection_copy(connection: wayland.Connection, data: u64, size: u64) {
+    provide { std.Unsafe, wayland.C } { connection.peek(data, size) }
+}
+
+@export("wl_connection_consume")
+pub fn wl_connection_consume(connection: wayland.Connection, size: u64) {
+    provide { std.Unsafe } { connection.consume(size) }
+}
+
+@export("wl_connection_flush")
+pub fn wl_connection_flush(connection: wayland.Connection) -> i32 {
+    provide { std.Unsafe, wayland.C } { connection.flush() }
+}
+
+@export("wl_connection_pending_input")
+pub fn wl_connection_pending_input(connection: wayland.Connection) -> u32 {
+    provide { std.Unsafe } { connection.pending_input() }
+}
+
+@export("wl_connection_read")
+pub fn wl_connection_read(connection: wayland.Connection) -> i32 {
+    provide { std.Unsafe, wayland.C } { connection.read() }
+}
+
+@export("wl_connection_write")
+pub fn wl_connection_write(connection: wayland.Connection, data: u64, count: u64) -> i32 {
+    provide { std.Unsafe, wayland.C } { status(connection.write(data, count)) }
+}
+
+@export("wl_connection_queue")
+pub fn wl_connection_queue(connection: wayland.Connection, data: u64, count: u64) -> i32 {
+    provide { std.Unsafe, wayland.C } { status(connection.queue(data, count)) }
+}
+
+@export("wl_connection_get_fd")
+pub fn wl_connection_get_fd(connection: wayland.Connection) -> i32 {
+    provide { std.Unsafe } { connection.fd() }
+}
+
+@export("wl_connection_demarshal")
+pub fn wl_connection_demarshal(connection: wayland.Connection, size: u32, objects: wayland.ObjectMap, message: wayland.Message) -> wayland.Closure {
+    provide { std.Unsafe, wayland.C } { connection.demarshal(size.to_u64(), objects, message) }
+}
+
+@export("wl_closure_marshal")
+pub fn wl_closure_marshal(sender: wayland.Object, opcode: u32, args: u64, message: wayland.Message) -> wayland.Closure {
+    provide { std.Unsafe, wayland.C } { wayland.Closure.marshal(sender, opcode, args, message, message.decode_signature()) }
+}
+
+@export("wl_closure_lookup_objects")
+pub fn wl_closure_lookup_objects(closure: wayland.Closure, objects: wayland.ObjectMap) -> i32 {
+    provide { std.Unsafe, wayland.C } { status(closure.lookup_objects(objects)) }
+}
+
+@export("wl_closure_invoke")
+pub fn wl_closure_invoke(closure: wayland.Closure, flags: u32, target: wayland.Object, opcode: u32, data: u64) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { closure.invoke(target, opcode, data) }
+    }
+}
+
+@export("wl_closure_dispatch")
+pub fn wl_closure_dispatch(closure: wayland.Closure, dispatcher: u64, target: wayland.Object, opcode: u32) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { closure.dispatch(dispatcher, target, opcode) }
+    }
+}
+
+@export("wl_closure_send")
+pub fn wl_closure_send(closure: wayland.Closure, connection: wayland.Connection) -> i32 {
+    provide { std.Unsafe, wayland.C } { status(closure.send(connection)) }
+}
+
+@export("wl_closure_queue")
+pub fn wl_closure_queue(closure: wayland.Closure, connection: wayland.Connection) -> i32 {
+    provide { std.Unsafe, wayland.C } { status(closure.queue(connection)) }
+}
+
+@export("wl_closure_destroy")
+pub fn wl_closure_destroy(closure: wayland.Closure) {
+    provide { std.Unsafe, wayland.C } { closure.destroy() }
+}
+
+@export("wl_os_socket_cloexec")
+pub fn wl_os_socket_cloexec(domain: i32, kind: i32, protocol: i32) -> i32 {
+    provide { std.Unsafe, wayland.C } { wayland.socket_cloexec(domain, kind, protocol) }
+}
+
+@export("wl_os_socketpair_cloexec")
+pub fn wl_os_socketpair_cloexec(domain: i32, kind: i32, protocol: i32, pair: u64) -> i32 {
+    provide { std.Unsafe, wayland.C } { wayland.socketpair_cloexec(domain, kind, protocol, pair) }
+}
+
+@export("wl_os_dupfd_cloexec")
+pub fn wl_os_dupfd_cloexec(fd: i32, min: i32) -> i32 {
+    provide { std.Unsafe, wayland.C } { wayland.dupfd_cloexec(fd, min) }
+}
+
+@export("wl_os_epoll_create_cloexec")
+pub fn wl_os_epoll_create_cloexec() -> i32 {
+    provide { std.Unsafe, wayland.C } { wayland.epoll_create_cloexec() }
+}

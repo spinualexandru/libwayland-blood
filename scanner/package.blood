@@ -1,0 +1,9 @@
+/// `wayland-scanner`: reads a protocol description in XML and writes C headers, C marshalling
+/// code, or Blood bindings.
+Package {
+    name: "wayland.scanner"
+    src: "src"
+    entry: "wayland.scanner.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "xml", source: .Blood }]
+}

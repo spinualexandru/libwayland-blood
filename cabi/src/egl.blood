@@ -1,0 +1,29 @@
+// The C entry points of wayland-egl-core.h.
+namespace wayland.cabi
+
+@export("wl_egl_window_create")
+pub fn wl_egl_window_create(surface: wayland.client.Proxy, width: i32, height: i32) -> wayland.egl.Window {
+    provide { std.Unsafe, wayland.C } { wayland.egl.Window.create(wayland.client.Surface { proxy: surface }, width, height) }
+}
+
+@export("wl_egl_window_destroy")
+pub fn wl_egl_window_destroy(egl_window: wayland.egl.Window) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { egl_window.destroy() }
+    }
+}
+
+@export("wl_egl_window_resize")
+pub fn wl_egl_window_resize(egl_window: wayland.egl.Window, width: i32, height: i32, dx: i32, dy: i32) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { egl_window.resize(width, height, dx, dy) }
+    }
+}
+
+@export("wl_egl_window_get_attached_size")
+pub fn wl_egl_window_get_attached_size(egl_window: wayland.egl.Window, width: u64, height: u64) {
+    provide { std.Unsafe } {
+        if width != 0 { wayland.store(width, 0, egl_window.attached_width()) }
+        if height != 0 { wayland.store(height, 0, egl_window.attached_height()) }
+    }
+}

@@ -1,0 +1,361 @@
+/// Reads an XML file into the events the scanner works from. Upstream uses expat for this. Here
+/// Blood's `xml` package finds the tokens, and this file adds the rules for a whole document, with
+/// expat's messages and positions.
+namespace wayland.scanner
+
+/// What makes the scanner give up, and where in the input that is.
+pub enum Problem {
+    /// The file is XML, but not a protocol. The line is where the element at fault starts.
+    Protocol { line: u64, text: str }
+    /// The file is not XML. Lines count from one, columns from zero.
+    Xml { line: u64, column: u64, text: str }
+}
+
+/// The problem as the command reports it for `file`.
+pub fn Problem.describe(p: Problem, file: str) -> str {
+    match p {
+        .Protocol { line, text } => "$file:$line: error: $text",
+        .Xml { line, column, text } => "Error parsing XML at line $line col $column: $text",
+    }
+}
+
+pub struct Attribute {
+    pub name: str
+    pub value: str
+}
+
+/// The start of an element.
+pub struct Element {
+    pub line: u64
+    pub name: str
+    pub attributes: Vec<Attribute>
+}
+
+pub enum Event {
+    Open { element: Element }
+    Text { text: str }
+    Close { name: str }
+}
+
+/// What a file holds, up to the first problem.
+pub struct Document {
+    pub events: Vec<Event>
+    pub problem: Option<Problem>
+}
+
+priv struct Reader {
+    /// The file in UTF-8, with every line ended by `\n`.
+    source: std.bytes.Bytes
+    events: Vec<Event>
+    /// The names of the elements that have started and not ended.
+    open: Vec<str>
+    has_doctype: bool
+    /// The outermost element has ended.
+    finished: bool
+    /// The line that byte `counted` is on.
+    line: u64
+    counted: u64
+}
+
+priv const BAD_TOKEN: str = "not well-formed (invalid token)"
+
+pub fn Document.read(file: [u8]) -> Document {
+    let r = Reader {
+        source: std.bytes.Bytes.new(),
+        events: [],
+        open: [],
+        has_doctype: false,
+        finished: false,
+        line: 1,
+        counted: 0,
+    }
+    let problem = (try r.read(file)).err()
+    Document { events: r.events, problem }
+}
+
+priv fn Reader.read(mut r: Reader, file: [u8]) fails { Problem } {
+    r.decode(file)?
+    // `start` looks for duplicates itself, to report them where expat does.
+    let tokens = xml.Scanner.with_options(xml.Options { reject_duplicate_attrs: false })
+    tokens.push(r.source)
+    tokens.finish()
+    loop {
+        let start = tokens.offset()
+        let step = try { tokens.next()? } catch { e => fail r.broken(start, e) }
+        match step {
+            .Token { token } => r.take(token)?,
+            .NeedMore | .Eof => break,
+        }
+    }
+    if !r.finished { fail r.wrong(r.source.len(), "no element found") }
+}
+
+/// Takes in the file as UTF-8 with `\n` line ends. XML can also be UTF-16, with a byte order mark,
+/// or ISO-8859-1, when its first line says so.
+priv fn Reader.decode(mut r: Reader, file: [u8]) fails { Problem } {
+    let text = std.bytes.Bytes.with_capacity(file.len())
+    if file.starts_with(b"\xFE\xFF") || file.starts_with(b"\xFF\xFE") {
+        let high = if file[0] == 0xFE { 0u64 } else { 1u64 }
+        let units = [(file[i * 2 + high].to_u16() << 8) | file[i * 2 + 1 - high].to_u16() for i in 1..file.len() / 2]
+        text.push_str(std.utf16.utf16_to_utf8_lossy(units))
+    } else if file.starts_with(b"\xEF\xBB\xBF") {
+        text.push_bytes(file[3..])
+    } else {
+        r.source.push_bytes(file)
+        let (from, to) = r.declared_encoding()?
+        let name = std.text.from_utf8_lossy(file[from..to])
+        if name.eq_ignore_ascii_case("ISO-8859-1") {
+            for c in file { let _ = text.push_scalar(c.to_u32()) }
+        } else if name.is_empty() || name.eq_ignore_ascii_case("UTF-8") || name.eq_ignore_ascii_case("US-ASCII") {
+            text.push_bytes(file)
+        } else {
+            fail r.wrong(from, "unknown encoding")
+        }
+        r.source.clear()
+    }
+    let after_return = false
+    for c in text.view_of() {
+        if c == '\r' {
+            r.source.push_byte('\n')
+        } else if c != '\n' || !after_return {
+            r.source.push_byte(c)
+        }
+        after_return = c == '\r'
+    }
+}
+
+/// What a file's first line, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`, can say.
+/// Only the version has to be there, but the order is fixed.
+priv const DECLARATION: [str; 3] = ["version", "encoding", "standalone"]
+priv const BAD_DECLARATION: str = "XML declaration not well-formed"
+
+/// Checks the declaration, if there is one, and returns where it names the encoding.
+priv fn Reader.declared_encoding(r: Reader) -> (u64, u64) fails { Problem } {
+    let encoding: (u64, u64) = (0, 0)
+    let source = r.source.view_of()
+    let end = std.bytes.find(source, 0, source.len(), "?>")
+    // If it does not start or end like a declaration, the tokenizer has more to say about it.
+    if !source.starts_with("<?xml") || end == source.len() { return encoding }
+    if source[5] != '?' && !std.text.is_ascii_space(source[5]) { return encoding }
+    let at: u64 = 5
+    let passed: u64 = 0
+    loop {
+        let start = skip_space(source, at, end)
+        if start == end { break }
+        if start == at { fail r.wrong(start, BAD_DECLARATION) }
+        let name_end = start
+        while name_end < end && source[name_end] != '=' && !std.text.is_ascii_space(source[name_end]) { name_end += 1 }
+        let equals = skip_space(source, name_end, end)
+        if equals == start || equals == end || source[equals] != '=' { fail r.wrong(equals, BAD_DECLARATION) }
+        let quote = skip_space(source, equals + 1, end)
+        if quote == end || source[quote] != '"' && source[quote] != '\'' { fail r.wrong(quote, BAD_DECLARATION) }
+        let value = quote + 1
+        let close = value
+        while close < end && is_name_byte(source[close]) && source[close] < 0x80 && source[close] != ':' { close += 1 }
+        if close == end || source[close] != source[quote] { fail r.wrong(close, BAD_DECLARATION) }
+
+        let name = source[start..name_end]
+        while passed > 0 && passed < 3 && !name.eq(DECLARATION[passed]) { passed += 1 }
+        if passed == 3 || !name.eq(DECLARATION[passed]) { fail r.wrong(start, BAD_DECLARATION) }
+        if passed == 1 {
+            if !std.text.is_ascii_alpha(source[value]) { fail r.wrong(value, BAD_DECLARATION) }
+            encoding = (value, close)
+        } else if passed == 2 && !source[value..close].eq("yes") && !source[value..close].eq("no") {
+            fail r.wrong(value, BAD_DECLARATION)
+        }
+        passed += 1
+        at = close + 1
+    }
+    if passed == 0 { fail r.wrong(5, BAD_DECLARATION) }
+    encoding
+}
+
+priv fn skip_space(source: [u8], from: u64, to: u64) -> u64 {
+    let at = from
+    while at < to && std.text.is_ascii_space(source[at]) { at += 1 }
+    at
+}
+
+priv fn Reader.take(mut r: Reader, token: xml.Token) fails { Problem } {
+    let outside = r.open.is_empty()
+    match token.kind {
+        .StartTag | .EmptyTag => {
+            if outside && r.finished { fail r.misplaced(token.start) }
+            r.start(token)?
+            if token.kind is .EmptyTag { r.end() }
+        },
+        .EndTag => {
+            if outside { fail r.wrong(token.start + 1, BAD_TOKEN) }
+            if !token.qualified(r.source).eq(r.open[r.open.len() - 1]) {
+                fail r.wrong(token.name_start, "mismatched tag")
+            }
+            r.end()
+        },
+        .Text => {
+            if !outside {
+                r.check_references(token.start, token.end)?
+                r.events.push(.Text(xml.decode(token.content(r.source))))
+            } else if token.content(r.source).find_index({ c => !std.text.is_ascii_space(c) }) is .Some(blank) {
+                fail r.misplaced(token.start + blank)
+            }
+        },
+        .Cdata => {
+            if outside { fail r.misplaced(token.start) }
+            r.events.push(.Text(std.text.from_utf8_lossy(token.content(r.source))))
+        },
+        .Declaration => {
+            if !outside { fail r.wrong(token.start + 2, BAD_TOKEN) }
+            if r.finished || r.has_doctype || !token.qualified(r.source).eq("DOCTYPE") { fail r.misplaced(token.start) }
+            r.has_doctype = true
+        },
+        .Pi => {
+            let target = std.text.from_utf8_lossy(token.qualified(r.source))
+            if target != "xml" && target.eq_ignore_ascii_case("xml") { fail r.wrong(token.name_end, BAD_TOKEN) }
+            if target == "xml" && token.start > 0 {
+                fail r.wrong(token.start, "XML or text declaration not at start of entity")
+            }
+        },
+        .Comment => {},
+    }
+}
+
+priv fn Reader.start(mut r: Reader, tag: xml.Token) fails { Problem } {
+    r.check_spelling(tag.start, tag.end)?
+    let attributes: Vec<Attribute> = []
+    let rest = tag.attrs(r.source)
+    while rest.next(r.source) is .Some(a) {
+        let name = std.text.from_utf8_lossy(a.qualified(r.source))
+        if attributes.any({ before => before.name == name }) { fail r.wrong(a.name_start, "duplicate attribute") }
+        r.check_references(a.value_start, a.value_end, .Some(tag.start))?
+        // Line ends and tabs count as spaces here, unless a reference spells them out.
+        let value = std.text.from_utf8_lossy(a.raw_value(r.source)).replace("\n", " ").replace("\t", " ")
+        attributes.push(Attribute { name, value: xml.decode(value) })
+    }
+    r.line += r.source.view_range(r.counted, tag.start).count_byte('\n')
+    r.counted = tag.start
+    let name = std.text.from_utf8_lossy(tag.qualified(r.source))
+    r.open.push(name.clone())
+    r.events.push(.Open(Element { line: r.line, name, attributes }))
+}
+
+/// Ends the innermost element.
+priv fn Reader.end(mut r: Reader) {
+    if r.open.try_pop() is .Some(name) { r.events.push(.Close(name)) }
+    r.finished = r.open.is_empty()
+}
+
+/// Refuses references in this part of the file that stand for nothing. XML itself defines five names,
+/// and the numbers are characters. `tag` is where the tag around this starts, if it is in one: expat
+/// blames that for unknown names.
+priv fn Reader.check_references(r: Reader, from: u64, to: u64, tag: Option<u64> = .None) fails { Problem } {
+    let at = from
+    while r.reference(at, to, tag)? is .Some(found) {
+        let (start, end) = found
+        let text = r.source.view_range(start, end)
+        // One that stands for nothing comes back as it was. Any other gets shorter.
+        if xml.decode(text).len() == text.len() {
+            if text[1] == '#' { fail r.wrong(start, "reference to invalid character number") }
+            fail r.wrong(tag ?? start, "undefined entity")
+        }
+        at = end
+    }
+}
+
+/// Refuses a `&` in this part of the tag at `tag` that does not start a reference.
+priv fn Reader.check_spelling(r: Reader, tag: u64, to: u64) fails { Problem } {
+    let at = tag
+    while r.reference(at, to, .Some(tag))? is .Some(found) { at = found.1 }
+}
+
+/// Where the next `&name;`, `&#65;` or `&#x41;` in this part of the file starts and ends. Fails at a
+/// `&` that is none of these.
+priv fn Reader.reference(r: Reader, from: u64, to: u64, tag: Option<u64>) -> Option<(u64, u64)> fails { Problem } {
+    let source = r.source.view_of()
+    let start = std.bytes.find_byte(source, from, to, '&')
+    if start == to { return .None }
+    let after = source[start + 1..]
+    // How long the mark in front of the number is, and the number or name itself.
+    let (mark, length) = if after.starts_with("#x") {
+        (2u64, count_while(after[2..], std.text.is_ascii_hexdigit))
+    } else if after.starts_with("#") {
+        (1u64, count_while(after[1..], std.text.is_ascii_digit))
+    } else if after.len() > 0 && is_name_start(after[0]) {
+        (0u64, count_while(after, is_name_byte))
+    } else {
+        (0u64, 0u64)
+    }
+    let end = start + 1 + mark + length
+    if end == source.len() { fail r.wrong(tag ?? start, "unclosed token") }
+    if length == 0 || source[end] != ';' { fail r.wrong(end, BAD_TOKEN) }
+    .Some((start, end + 1))
+}
+
+/// How many bytes at the start of `text` belong to something.
+priv fn count_while(text: [u8], belongs: |u8| -> bool) -> u64 {
+    text.find_index({ c => !belongs(c) }) ?? text.len()
+}
+
+priv fn is_name_start(c: u8) -> bool {
+    std.text.is_ascii_alpha(c) || c == '_' || c == ':' || c >= 0x80
+}
+
+priv fn is_name_byte(c: u8) -> bool {
+    is_name_start(c) || std.text.is_ascii_digit(c) || c == '-' || c == '.'
+}
+
+/// The problem with something that has to be inside the outermost element.
+priv fn Reader.misplaced(r: Reader, at: u64) -> Problem {
+    r.wrong(at, if r.finished { "junk after document element" } else { "syntax error" })
+}
+
+/// What expat says when the tokenizer gives up on the token at `start`.
+priv fn Reader.broken(r: Reader, start: u64, e: xml.Error) -> Problem {
+    let source = r.source.view_of()
+    match e {
+        .Malformed { at, fault } => {
+            // The tokenizer leaves references alone, so there can be a bad one before this.
+            if r.is_tag(start) {
+                if (try r.check_spelling(start, at)) is .Err(first) { return first }
+            } else if source[start] != '<' {
+                if (try r.check_references(start, at)) is .Err(first) { return first }
+            }
+            // Expat points at the byte that cannot follow these.
+            let skipped: u64 = match fault {
+                .UnexpectedCdataEnd | .InvalidComment => 2,
+                .BadMarkup if source[at] == '/' => 1,
+                _ => 0,
+            }
+            r.wrong(at + skipped, BAD_TOKEN)
+        },
+        .Truncated { at } => {
+            if r.is_tag(at) && (try r.check_spelling(at, source.len())) is .Err(first) { return first }
+            if source[at..].starts_with("<![CDATA[") {
+                r.wrong(source.len(), "unclosed CDATA section")
+            } else {
+                r.wrong(at, "unclosed token")
+            }
+        },
+        .TooLarge { at, .. } | .TooManyAttributes { at, .. } | .WrongState { at } => r.wrong(at, "out of memory"),
+    }
+}
+
+/// Whether the token at `start` is the start of an element.
+priv fn Reader.is_tag(r: Reader, start: u64) -> bool {
+    let source = r.source.view_range(start, r.source.len())
+    source.len() > 1 && source[0] == '<' && is_name_start(source[1])
+}
+
+/// The problem `text` at byte `at`.
+priv fn Reader.wrong(r: Reader, at: u64, text: str) -> Problem {
+    let line: u64 = 1
+    let column: u64 = 0
+    for c in r.source.view_range(0, at) {
+        if c == '\n' {
+            line += 1
+            column = 0
+        } else if (c & 0xC0) != 0x80 {
+            column += 1
+        }
+    }
+    .Xml { line, column, text: text.clone() }
+}

@@ -1,0 +1,124 @@
+namespace wayland
+
+/// Everything that a description of an interface says.
+priv fn describe(i: Interface) -> str needs { std.Unsafe, C } {
+    let out = "${c_text(i.name()) ?? "?"} ${i.version()}\n"
+    let messages = [i.method(n) for n in 0..i.method_count().to_u32()]
+    for n in 0..i.event_count().to_u32() { messages.push(i.event(n)) }
+    for m in messages {
+        out.push("${c_text(m.name()) ?? "?"} ${c_text(m.signature()) ?? "?"} since ${m.since()}")
+        for a in 0..count_arguments(m.signature()) {
+            let t = m.type_at(a)
+            out.push(if t == NO_INTERFACE { " -" } else { " ${c_text(t.name()) ?? "?"}" })
+        }
+        out.push("\n")
+    }
+    out
+}
+
+test "interfaces from text are those that C programs link" {
+    provide { std.Unsafe, C } {
+        assert describe(wayland.client.Registry.interface()) == describe(registry_interface())
+        assert describe(wayland.client.Callback.interface()) == describe(callback_interface())
+        assert describe(wayland.server.Shm.interface()) == describe(shm_interface())
+        assert describe(wayland.server.ShmPool.interface()) == describe(shm_pool_interface())
+        assert describe(wayland.client.Buffer.interface()) == describe(buffer_interface())
+        assert describe(shm_interface()).contains("release 2 since 2\n")
+        // The same text gives the same tables.
+        assert wayland.client.Buffer.interface() == wayland.server.Buffer.interface()
+    }
+}
+
+test "interfaces can mention each other and those of another table" {
+    provide { std.Unsafe, C } {
+        let tables = """
+            first 3 2 0
+            make n second
+            take 3?o?ofa first elsewhere
+            second 1 0 1
+            any so -
+            """
+        let asked: Vec<str> = []
+        let first = Interface.from_tables(tables, "first") { other =>
+            asked.push(other.clone())
+            buffer_interface()
+        }
+        assert asked == ["elsewhere"]
+        assert describe(first) == "first 3\nmake n since 1 second\ntake 3?o?ofa since 3 first wl_buffer - -\n"
+        let second = first.method(0).created_type()
+        assert describe(second) == "second 1\nany so since 1 - -\n"
+        assert Interface.from_tables(tables, "second") { _ => NO_INTERFACE } == second
+        assert Interface.from_tables(tables, "third") { _ => NO_INTERFACE } == NO_INTERFACE
+    }
+}
+
+test "signatures give the kinds of arguments" {
+    provide { std.Unsafe, C } {
+        let kinds: [ArgType; 9] = [.Int, .Uint, .Fixed, .String, .Object, .NewId, .Array, .Fd, .End]
+        let signature = c_string("12iuf?s?onah")
+        assert count_arguments(signature) == 8
+        let rest = signature
+        for i in 0..kinds.len() {
+            let arg = next_argument(rest)
+            assert arg.kind == kinds[i] && arg.nullable == (i == 3 || i == 4)
+            rest = arg.rest
+        }
+        C.free(signature)
+    }
+}
+
+test "a decoded signature says it all" {
+    provide { std.Unsafe, C } {
+        let message = Message { at: zalloc(24) }
+        let longest = "3iiiiiiiiiiiiiiiiiii?o"
+        // The signature, then the arguments, the version, the ones that can be null, and the
+        // descriptors and arrays.
+        for (text, count, since, nullable, fds, arrays) in [
+            ("", 0u64, 1i32, 0u32, 0u32, 0u8),
+            ("12", 0, 12, 0, 0, 0),
+            ("?on", 2, 1, 0b1, 0, 0),
+            ("4hu?sa?oha", 7, 4, 0b10100, 0b100001, 2),
+            (longest.clone(), 20, 3, 0x80000, 0, 0),
+        ] {
+            let signature = c_string(text)
+            store(message.at, 8, signature)
+            let s = message.decode_signature()
+            assert s.count == count && count == count_arguments(signature) && message.since() == since
+            assert s.nullable == nullable && s.fds == fds && s.arrays == arrays && !s.is_too_long
+            assert s.count == 20 || s.types[s.count] == .End
+            C.free(signature)
+        }
+
+        let signature = c_string("${longest}h")
+        store(message.at, 8, signature)
+        let s = message.decode_signature()
+        assert s.is_too_long && s.count == 20 && s.fds == 0 && s.is_nullable(19) && !s.is_nullable(18)
+        C.free(signature)
+        C.free(message.at)
+    }
+}
+
+test "words hold the values for C" {
+    provide { std.Unsafe, C } {
+        let values: Vec<Value> = [.Int(-2), .Uint(0xFFFF_FFFF), .Fixed(Fixed.from_f64(-0.5)), .Text(.Some("héllo")), .Text(.None), .Object(64), .NewId(0), .Array([1, 2, 3]), .Fd(5)]
+        let checked = with_words(values) { words =>
+            assert words.len() == 9
+            assert words[0].to_i32() == -2 && words[1].to_u32() == 0xFFFF_FFFF && words[2].to_i32() == -128
+            assert c_text(words[3]) is .Some(text) && text == "héllo"
+            assert words[4] == 0 && words[5] == 64 && words[6] == 0
+            assert Array { at: words[7] }.bytes() == [1, 2, 3]
+            words[8].to_i32() == 5
+        }
+        assert checked
+    }
+}
+
+test "a value has one kind" {
+    let v: Value = .Uint(5)
+    assert v.uint() == 5
+    assert Value.NewId(8).address() == 8 && Value.Text(.None).text() is .None
+    provide { std.test.TrapChild } {
+        std.test.expect_trap_msg("requires_violation", || -> () { let _ = v.int() })
+        std.test.expect_trap_msg("requires_violation", || -> () { let _ = v.address() })
+    }
+}

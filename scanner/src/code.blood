@@ -1,0 +1,133 @@
+/// Writes the C tables that describe a protocol to the library, the same as upstream does to the
+/// byte.
+namespace wayland.scanner
+
+/// Who can use the interfaces that the code defines.
+@derive(Copy, Eq)
+pub enum Visibility {
+    /// Only the library or program that it is built into.
+    Private
+    /// Everyone who links to the library.
+    Public
+}
+
+pub fn Protocol.code(p: Protocol, visibility: Visibility) -> str {
+    let out = banner()
+    if p.copyright is .Some(text) { push_own_comment(mut out, text) }
+    out.push("""
+        #include <stdbool.h>
+        #include <stdlib.h>
+        #include <stdint.h>
+        #include "wayland-util.h"
+
+
+        """)
+    let export = match visibility {
+        .Public => "WL_EXPORT",
+        .Private => {
+            out.push("""
+                #ifndef __has_attribute
+                # define __has_attribute(x) 0  /* Compatibility with non-clang compilers. */
+                #endif
+
+                #if (__has_attribute(visibility) || defined(__GNUC__) && __GNUC__ >= 4)
+                #define WL_PRIVATE __attribute__ ((visibility("hidden")))
+                #else
+                #define WL_PRIVATE
+                #endif
+
+
+                """)
+            "WL_PRIVATE"
+        },
+    }
+    for name in p.used_interfaces() { out.push("extern const struct wl_interface ${name}_interface;\n") }
+
+    // Every message points at the types of its arguments. The table starts with enough empty ones
+    // for all messages that name no interface.
+    let blank: u64 = 0
+    for i in p.interfaces {
+        for m in i.requests { blank = std.num.max(blank, m.blank_types()) }
+        for m in i.events { blank = std.num.max(blank, m.blank_types()) }
+    }
+    let types = Types { protocol: p.name.clone(), len: blank, lines: "\tNULL,\n".repeat(blank) }
+    let tables = ""
+    for i in p.interfaces {
+        types.push_messages(mut tables, i.name, "requests", i.requests)
+        types.push_messages(mut tables, i.name, "events", i.events)
+        tables.push("$export const struct wl_interface ${i.name}_interface = {\n\t\"${i.name}\", ${i.version},\n")
+        push_table_name(mut tables, i.name, "requests", i.requests)
+        push_table_name(mut tables, i.name, "events", i.events)
+        tables.push("};\n\n")
+    }
+    out.push("\nstatic const struct wl_interface *${p.name}_types[] = {\n${types.lines}};\n\n$tables")
+    out
+}
+
+/// How many empty types a message needs, if it names no interface.
+priv fn Message.blank_types(m: Message) -> u64 {
+    if m.args.any({ a => a.interface.is_some() }) { return 0 }
+    m.args.len() + 2 * m.args.count { a => a.is_any_new_id() }
+}
+
+/// The table of argument types that all messages of a protocol share.
+priv struct Types {
+    protocol: str
+    len: u64
+    lines: str
+}
+
+/// Adds the C description of `messages` to `out`, and their types to the table.
+priv fn Types.push_messages(mut t: Types, mut out: str, interface: str, kind: str, messages: Vec<Message>) {
+    if messages.is_empty() { return }
+    out.push("static const struct wl_message ${interface}_$kind[] = {\n")
+    for m in messages {
+        out.push("\t{ \"${m.name}\", \"${signature_of(m)}\", ${t.protocol}_types + ${t.add(m)} },\n")
+    }
+    out.push("};\n\n")
+}
+
+/// Adds the types of a message's arguments, and returns where they start.
+priv fn Types.add(mut t: Types, m: Message) -> u64 {
+    if !m.args.any({ a => a.interface.is_some() }) { return 0 }
+    let start = t.len
+    for a in m.args {
+        if a.is_any_new_id() {
+            t.lines.push("\tNULL,\n\tNULL,\n")
+            t.len += 2
+        }
+        t.lines.push(if a.interface is .Some(name) { "\t&${name}_interface,\n" } else { "\tNULL,\n" })
+        t.len += 1
+    }
+    start
+}
+
+/// The version the message came with, if that is not the first, and the types of its arguments.
+priv fn signature_of(m: Message) -> str {
+    let since = if m.since > 1 { "${m.since}" } else { "" }
+    "$since${std.text.join([a.signature() for a in m.args], "")}"
+}
+
+/// The argument's letters in the signature of its message.
+priv fn Arg.signature(a: Arg) -> str {
+    let letters = match a.kind {
+        .Int => "i",
+        .Uint => "u",
+        .Fixed => "f",
+        .String => "s",
+        .Object => "o",
+        // The receiver has to be told the interface and version of the object.
+        .NewId => if a.interface.is_none() { "sun" } else { "n" },
+        .Array => "a",
+        .Fd => "h",
+    }
+    if a.is_nullable { "?$letters" } else { letters }
+}
+
+priv fn push_table_name(mut out: str, interface: str, kind: str, messages: Vec<Message>) {
+    if messages.is_empty() {
+        out.push("\t0, NULL,\n")
+    } else {
+        out.push("\t${messages.len()}, ${interface}_$kind,\n")
+    }
+}

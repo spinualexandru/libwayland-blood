@@ -1,0 +1,27 @@
+// The parts of the core protocol that the libraries speak themselves.
+namespace wayland
+
+// Interfaces from the generated `native/wayland-protocol.c`.
+pub fn display_interface() -> Interface needs { C } { Interface { at: C.display_interface_at().raw() } }
+pub fn registry_interface() -> Interface needs { C } { Interface { at: C.registry_interface_at().raw() } }
+pub fn callback_interface() -> Interface needs { C } { Interface { at: C.callback_interface_at().raw() } }
+pub fn shm_interface() -> Interface needs { C } { Interface { at: C.shm_interface_at().raw() } }
+pub fn shm_pool_interface() -> Interface needs { C } { Interface { at: C.shm_pool_interface_at().raw() } }
+pub fn buffer_interface() -> Interface needs { C } { Interface { at: C.buffer_interface_at().raw() } }
+
+/// What a request makes that does not create an object.
+pub const NO_INTERFACE: Interface = Interface { at: 0 }
+
+/// Opcodes of the core requests and events that the libraries send.
+pub const DISPLAY_SYNC: u32 = 0
+pub const DISPLAY_ERROR: u32 = 0
+pub const DISPLAY_DELETE_ID: u32 = 1
+pub const REGISTRY_GLOBAL: u32 = 0
+pub const REGISTRY_GLOBAL_REMOVE: u32 = 1
+pub const CALLBACK_DONE: u32 = 0
+pub const SHM_FORMAT: u32 = 0
+pub const SHM_CREATE_POOL: u32 = 0
+pub const SHM_POOL_CREATE_BUFFER: u32 = 0
+pub const SHM_POOL_DESTROY: u32 = 1
+pub const SHM_POOL_RESIZE: u32 = 2
+pub const BUFFER_DESTROY: u32 = 0

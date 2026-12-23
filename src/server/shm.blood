@@ -1,0 +1,434 @@
+// Port of libwayland's src/wayland-shm.c: buffers in memory that clients share with the server.
+namespace wayland.server
+
+/// `struct wl_shm_pool`: a mapping of a file that a client shares. Its buffers are parts of it.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct ShmMemory { pub at: u64 }
+
+priv const POOL_SIZE: u64 = 48
+
+/// The client's `wl_shm_pool`, or a null one once that is destroyed.
+@inline(always) priv fn ShmMemory.resource(p: ShmMemory) -> Resource needs { std.Unsafe } { Resource { at: wayland.load(p.at, 0) } }
+@inline(always) priv fn ShmMemory.set_resource(p: ShmMemory, r: Resource) needs { std.Unsafe } { wayland.store(p.at, 0, r.at) }
+/// How many buffers use the pool, plus one for the client's object.
+@inline(always) priv fn ShmMemory.internal_refs(p: ShmMemory) -> i32 needs { std.Unsafe } { wayland.load(p.at, 8) }
+@inline(always) priv fn ShmMemory.set_internal_refs(p: ShmMemory, n: i32) needs { std.Unsafe } { wayland.store(p.at, 8, n) }
+/// How many times the compositor holds the pool.
+@inline(always) priv fn ShmMemory.external_refs(p: ShmMemory) -> i32 needs { std.Unsafe } { wayland.load(p.at, 12) }
+@inline(always) priv fn ShmMemory.set_external_refs(p: ShmMemory, n: i32) needs { std.Unsafe } { wayland.store(p.at, 12, n) }
+@inline(always) priv fn ShmMemory.data(p: ShmMemory) -> u64 needs { std.Unsafe } { wayland.load(p.at, POOL_DATA) }
+@inline(always) priv fn ShmMemory.set_data(p: ShmMemory, data: u64) needs { std.Unsafe } { wayland.store(p.at, POOL_DATA, data) }
+@inline(always) priv fn ShmMemory.size(p: ShmMemory) -> i64 needs { std.Unsafe } { wayland.load(p.at, POOL_LENGTH) }
+@inline(always) priv fn ShmMemory.set_size(p: ShmMemory, size: i64) needs { std.Unsafe } { wayland.store(p.at, POOL_LENGTH, size) }
+/// The size the client wants, which the mapping gets once the compositor lets go of it.
+@inline(always) priv fn ShmMemory.new_size(p: ShmMemory) -> i64 needs { std.Unsafe } { wayland.load(p.at, 32) }
+@inline(always) priv fn ShmMemory.set_new_size(p: ShmMemory, size: i64) needs { std.Unsafe } { wayland.store(p.at, 32, size) }
+/// Whether the file is sure to stay as large as the mapping, so that reading it is always safe.
+@inline(always) priv fn ShmMemory.is_sealed(p: ShmMemory) -> bool needs { std.Unsafe } { wayland.load(p.at, 40) }
+@inline(always) priv fn ShmMemory.set_sealed(p: ShmMemory, on: bool) needs { std.Unsafe } { wayland.store(p.at, 40, on) }
+
+/// Where a pool keeps its mapping. The signal handler reads these two.
+priv const POOL_DATA: u64 = 16
+priv const POOL_LENGTH: u64 = 24
+
+/// `struct wl_shm_buffer`: a picture in a pool.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct ShmBuffer { pub at: u64 }
+
+priv const BUFFER_SIZE: u64 = 80
+
+@inline(always) pub fn ShmBuffer.is_null(b: ShmBuffer) -> bool { b.at == 0 }
+/// The client's `wl_buffer`, or a null one once that is destroyed.
+@inline(always) priv fn ShmBuffer.resource(b: ShmBuffer) -> Resource needs { std.Unsafe } { Resource { at: wayland.load(b.at, 0) } }
+@inline(always) priv fn ShmBuffer.set_resource(b: ShmBuffer, r: Resource) needs { std.Unsafe } { wayland.store(b.at, 0, r.at) }
+/// 1 while the client's object exists.
+@inline(always) priv fn ShmBuffer.internal_refs(b: ShmBuffer) -> i32 needs { std.Unsafe } { wayland.load(b.at, 8) }
+@inline(always) priv fn ShmBuffer.set_internal_refs(b: ShmBuffer, n: i32) needs { std.Unsafe } { wayland.store(b.at, 8, n) }
+/// How many times the compositor holds the buffer.
+@inline(always) priv fn ShmBuffer.external_refs(b: ShmBuffer) -> i32 needs { std.Unsafe } { wayland.load(b.at, 12) }
+@inline(always) priv fn ShmBuffer.set_external_refs(b: ShmBuffer, n: i32) needs { std.Unsafe } { wayland.store(b.at, 12, n) }
+/// The client, or a null one once that is gone.
+@inline(always) priv fn ShmBuffer.client(b: ShmBuffer) -> Client needs { std.Unsafe } { Client { at: wayland.load(b.at, 16) } }
+@inline(always) priv fn ShmBuffer.set_client(b: ShmBuffer, c: Client) needs { std.Unsafe } { wayland.store(b.at, 16, c.at) }
+@inline(always) priv fn ShmBuffer.client_listener(b: ShmBuffer) -> Listener { Listener { at: b.at + 24 } }
+@inline(always) priv fn ShmBuffer.from_client_listener(l: Listener) -> ShmBuffer { ShmBuffer { at: l.at - 24 } }
+/// In pixels.
+@inline(always) pub fn ShmBuffer.width(b: ShmBuffer) -> i32 needs { std.Unsafe } { wayland.load(b.at, 48) }
+/// In pixels.
+@inline(always) pub fn ShmBuffer.height(b: ShmBuffer) -> i32 needs { std.Unsafe } { wayland.load(b.at, 52) }
+/// The bytes from one row to the next.
+@inline(always) pub fn ShmBuffer.stride(b: ShmBuffer) -> i32 needs { std.Unsafe } { wayland.load(b.at, 56) }
+/// A value of the `format` enum of `wl_shm`.
+@inline(always) pub fn ShmBuffer.format(b: ShmBuffer) -> u32 needs { std.Unsafe } { wayland.load(b.at, 60) }
+@inline(always) priv fn ShmBuffer.offset(b: ShmBuffer) -> i32 needs { std.Unsafe } { wayland.load(b.at, 64) }
+@inline(always) priv fn ShmBuffer.pool(b: ShmBuffer) -> ShmMemory needs { std.Unsafe } { ShmMemory { at: wayland.load(b.at, 72) } }
+
+/// `MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS`.
+priv const MAP_ZEROS_OVER: i32 = 0x32
+priv const SIGBUS: i32 = 7
+
+/// Maps the pool at the size the client asked for last.
+priv fn ShmMemory.finish_resize(p: ShmMemory) needs { wayland.Native } {
+    if p.size() == p.new_size() { return }
+    let data = wayland.C.mremap(p.data(), p.size().to_u64(), p.new_size().to_u64(), wayland.MREMAP_MAYMOVE)
+    if data == wayland.MAP_FAILED {
+        if !p.resource().is_null() { post_error(p.resource(), SHM_ERROR_INVALID_FD, c"failed mremap") }
+        return
+    }
+    p.set_data(data)
+    p.set_size(p.new_size())
+    // Only the first size was compared with that of the file.
+    p.set_sealed(false)
+}
+
+/// Gives up one use of the pool, by the compositor or by the library itself.
+priv fn ShmMemory.drop(p: ShmMemory, external: bool) needs { wayland.Native } {
+    if external {
+        p.set_external_refs(p.external_refs() - 1)
+        if p.external_refs() < 0 { wayland.die(c"Requested to unref an external reference to pool but none found\n") }
+        if p.external_refs() == 0 { p.finish_resize() }
+    } else {
+        p.set_internal_refs(p.internal_refs() - 1)
+        if p.internal_refs() < 0 { wayland.die(c"Requested to unref an internal reference to pool but none found\n") }
+    }
+    if p.internal_refs() + p.external_refs() > 0 { return }
+    let _ = wayland.C.munmap(p.data(), p.size().to_u64())
+    wayland.C.free(p.at)
+}
+
+/// Gives up one use of the buffer, by the compositor or by the library itself.
+priv fn ShmBuffer.drop(b: ShmBuffer, external: bool) needs { wayland.Native } {
+    if external {
+        b.set_external_refs(b.external_refs() - 1)
+        if b.external_refs() < 0 { wayland.die(c"Requested to unref an external reference to buffer but none found\n") }
+    } else {
+        b.set_internal_refs(b.internal_refs() - 1)
+        if b.internal_refs() < 0 { wayland.die(c"Requested to unref an internal reference to buffer but none found\n") }
+    }
+    if b.internal_refs() + b.external_refs() > 0 { return }
+    if !b.client().is_null() { b.client_listener().link().remove() }
+    b.pool().drop(false)
+    wayland.C.free(b.at)
+}
+
+/// Offers `wl_shm`, with which clients share pictures through memory. False means memory ran out.
+pub fn Display.init_shm(d: Display) -> bool needs { wayland.Native } {
+    let destroy = wayland.C.shm_on_destroy_at().raw()
+    wayland.store(d.shm_handlers(), 0, wayland.C.shm_on_create_pool_at().raw())
+    wayland.store(d.shm_handlers(), 8, destroy)
+    wayland.store(d.shm_pool_handlers(), 0, wayland.C.shm_on_create_buffer_at().raw())
+    wayland.store(d.shm_pool_handlers(), 8, destroy)
+    wayland.store(d.shm_pool_handlers(), 16, wayland.C.shm_on_resize_at().raw())
+    wayland.store(d.shm_buffer_handlers(), 0, destroy)
+    !Global.create(d, wayland.shm_interface(), 2, 0, wayland.C.shm_on_bind_at().raw()).is_null()
+}
+
+/// Makes a client's `wl_shm` and lists the formats.
+@c_fn("wl_shm_on_bind")
+pub fn on_bind_shm(client: Client, data: u64, version: u32, id: u32) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            let r = Resource.create(client, wayland.shm_interface(), version.to_i32(), id)
+            if r.is_null() { return client.post_no_memory() }
+            r.set_implementation(client.display().shm_handlers(), data, 0)
+            send_format(r, SHM_FORMAT_ARGB8888)
+            send_format(r, SHM_FORMAT_XRGB8888)
+            let formats = client.display().additional_shm_formats()
+            for i in 0..formats.size() / 4 { send_format(r, wayland.load(formats.data(), i * 4)) }
+        }
+    }
+}
+
+priv fn send_format(shm: Resource, format: u32) needs { wayland.Native } {
+    shm.post_event(wayland.SHM_FORMAT, event_args(shm.client(), format.to_u64()))
+}
+
+/// Handles `wl_shm.release`, `wl_shm_pool.destroy` and `wl_buffer.destroy`.
+@c_fn("wl_shm_on_destroy")
+pub fn on_destroy(client: Client, resource: Resource) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { resource.destroy() }
+    }
+}
+
+/// Handles `wl_shm.create_pool`.
+@c_fn("wl_shm_on_create_pool")
+pub fn on_create_pool(client: Client, shm: Resource, id: u32, fd: i32, size: i32) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            create_pool(shm, id, fd, size)
+            let _ = wayland.C.close(fd)
+        }
+    }
+}
+
+priv fn create_pool(shm: Resource, id: u32, fd: i32, size: i32) needs { wayland.Native } {
+    if size <= 0 { return post_error(shm, SHM_ERROR_INVALID_STRIDE, c"invalid size (%d)", size.to_u64()) }
+    let p = ShmMemory { at: wayland.zalloc(POOL_SIZE) }
+    if p.at == 0 { return shm.post_no_memory() }
+
+    let seals = wayland.C.fcntl(fd, wayland.F_GET_SEALS, 0)
+    let stat = std.sys.zero_stat()
+    p.set_sealed(seals != -1 && seals & wayland.F_SEAL_SHRINK != 0 && wayland.C.fstat(fd, mut stat) >= 0 && std.sys.stat_size(stat) >= size.to_i64())
+    p.set_internal_refs(1)
+    p.set_size(size.to_i64())
+    p.set_new_size(size.to_i64())
+    p.set_data(wayland.C.mmap(0, size.to_u64(), wayland.PROT_READ_WRITE, wayland.MAP_SHARED, fd, 0))
+    if p.data() == wayland.MAP_FAILED {
+        post_error(shm, SHM_ERROR_INVALID_FD, c"failed mmap fd %d: %s", fd.to_u64(), wayland.C.strerror(wayland.errno()))
+        return wayland.C.free(p.at)
+    }
+
+    let r = Resource.create(shm.client(), wayland.shm_pool_interface(), shm.version(), id)
+    if r.is_null() {
+        shm.post_no_memory()
+        return p.drop(false)
+    }
+    p.set_resource(r)
+    r.set_implementation(shm.client().display().shm_pool_handlers(), p.at, wayland.C.shm_on_pool_destroyed_at().raw())
+}
+
+/// The destructor of a `wl_shm_pool`.
+@c_fn("wl_shm_on_pool_destroyed")
+pub fn on_pool_destroyed(resource: Resource) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            let p = ShmMemory { at: resource.user_data() }
+            p.set_resource(Resource { at: 0 })
+            p.drop(false)
+        }
+    }
+}
+
+/// Handles `wl_shm_pool.resize`.
+@c_fn("wl_shm_on_resize")
+pub fn on_resize(client: Client, resource: Resource, size: i32) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            let p = ShmMemory { at: resource.user_data() }
+            if size.to_i64() < p.size() { return post_error(resource, SHM_ERROR_INVALID_FD, c"shrinking pool invalid") }
+            p.set_new_size(size.to_i64())
+            // This can move the mapping, so it waits while the compositor may have pointers into it.
+            if p.external_refs() == 0 { p.finish_resize() }
+        }
+    }
+}
+
+/// Handles `wl_shm_pool.create_buffer`.
+@c_fn("wl_shm_on_create_buffer")
+pub fn on_create_buffer(client: Client, resource: Resource, id: u32, offset: i32, width: i32, height: i32, stride: i32, format: u32) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            let p = ShmMemory { at: resource.user_data() }
+            if !client.display().supports_format(format) {
+                return post_error(resource, SHM_ERROR_INVALID_FORMAT, c"invalid format 0x%x", format.to_u64())
+            }
+            let fits = offset >= 0 && width > 0 && height > 0 && stride >= width && std.i32.MAX / stride >= height && offset.to_i64() <= p.size() - (stride * height).to_i64()
+            if !fits {
+                return post_error(resource, SHM_ERROR_INVALID_STRIDE, c"invalid width, height or stride (%dx%d, %u)", width.to_u64(), height.to_u64(), stride.to_u64())
+            }
+
+            let b = ShmBuffer { at: wayland.zalloc(BUFFER_SIZE) }
+            if b.is_null() { return client.post_no_memory() }
+            wayland.store(b.at, 48, width)
+            wayland.store(b.at, 52, height)
+            wayland.store(b.at, 56, stride)
+            wayland.store(b.at, 60, format)
+            wayland.store(b.at, 64, offset)
+            wayland.store(b.at, 72, p.at)
+            p.set_internal_refs(p.internal_refs() + 1)
+            b.set_internal_refs(1)
+            b.set_client(client)
+            b.client_listener().set_notify(wayland.C.shm_on_client_destroyed_at().raw())
+            client.add_destroy_listener(b.client_listener())
+
+            let r = Resource.create(client, wayland.buffer_interface(), 1, id)
+            if r.is_null() {
+                client.post_no_memory()
+                return b.drop(false)
+            }
+            b.set_resource(r)
+            r.set_implementation(client.display().shm_buffer_handlers(), b.at, wayland.C.shm_on_buffer_destroyed_at().raw())
+        }
+    }
+}
+
+priv fn Display.supports_format(d: Display, format: u32) -> bool needs { std.Unsafe } {
+    if format == SHM_FORMAT_ARGB8888 || format == SHM_FORMAT_XRGB8888 { return true }
+    let formats = d.additional_shm_formats()
+    for i in 0..formats.size() / 4 {
+        if wayland.load<u32>(formats.data(), i * 4) == format { return true }
+    }
+    false
+}
+
+/// The destructor of a `wl_buffer` from a pool.
+@c_fn("wl_shm_on_buffer_destroyed")
+pub fn on_buffer_destroyed(resource: Resource) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            let b = ShmBuffer { at: resource.user_data() }
+            // The compositor may keep the buffer longer.
+            b.set_resource(Resource { at: 0 })
+            b.drop(false)
+        }
+    }
+}
+
+/// Lets a buffer that the compositor keeps forget its client.
+@c_fn("wl_shm_on_client_destroyed")
+pub fn on_client_destroyed(listener: Listener, client: Client) {
+    provide { std.Unsafe } {
+        ShmBuffer.from_client_listener(listener).set_client(Client { at: 0 })
+        listener.link().remove()
+    }
+}
+
+/// The buffer behind a `wl_buffer`, or a null one when that is no buffer in shared memory.
+pub fn ShmBuffer.get(r: Resource) -> ShmBuffer needs { std.Unsafe, wayland.C } {
+    let none = ShmBuffer { at: 0 }
+    if r.is_null() || !r.instance_of(wayland.buffer_interface(), r.client().display().shm_buffer_handlers()) { return none }
+    ShmBuffer { at: r.user_data() }
+}
+
+/// The address of the picture. The client can write there at any time, and can even take the memory
+/// away: only read between [[ShmBuffer.begin_access]] and [[ShmBuffer.end_access]]. The address
+/// changes when the pool grows, unless [[ShmBuffer.ref_pool]] prevents that.
+pub fn ShmBuffer.data(b: ShmBuffer) -> u64 needs { std.Unsafe, wayland.C } {
+    let p = b.pool()
+    if p.external_refs() != 0 && p.size() != p.new_size() {
+        wayland.log(c"Buffer address requested when its parent pool has an external reference and a deferred resize pending.\n")
+    }
+    p.data() + b.offset().to_u64()
+}
+
+/// Keeps the buffer, even when the client destroys it or goes. Returns the same buffer.
+pub fn ShmBuffer.ref(b: ShmBuffer) -> ShmBuffer needs { std.Unsafe } {
+    b.set_external_refs(b.external_refs() + 1)
+    b
+}
+
+/// Gives up a [[ShmBuffer.ref]].
+pub fn ShmBuffer.unref(b: ShmBuffer) needs { wayland.Native } { b.drop(true) }
+
+/// Keeps the memory of the buffer's pool where it is.
+pub fn ShmBuffer.ref_pool(b: ShmBuffer) -> ShmMemory needs { std.Unsafe } {
+    let p = b.pool()
+    p.set_external_refs(p.external_refs() + 1)
+    p
+}
+
+/// Gives up a [[ShmBuffer.ref_pool]].
+pub fn ShmMemory.unref(p: ShmMemory) needs { wayland.Native } { p.drop(true) }
+
+/// `struct wl_shm_sigbus_data`: the pool a thread is reading. Each thread that ever read one has this.
+@derive(Copy)
+@repr(transparent)
+priv struct Access { at: u64 }
+
+priv const ACCESS_SIZE: u64 = 16
+
+/// The pool, or a null one.
+@inline(always) priv fn Access.pool(a: Access) -> ShmMemory needs { std.Unsafe } { ShmMemory { at: wayland.load(a.at, 0) } }
+@inline(always) priv fn Access.set_pool(a: Access, p: ShmMemory) needs { std.Unsafe } { wayland.store(a.at, 0, p.at) }
+/// How many times the thread began to read.
+@inline(always) priv fn Access.depth(a: Access) -> i32 needs { std.Unsafe } { wayland.load(a.at, 8) }
+@inline(always) priv fn Access.set_depth(a: Access, n: i32) needs { std.Unsafe } { wayland.store(a.at, 8, n) }
+/// Whether zeros took the place of memory that the client took away.
+@inline(always) priv fn Access.faulted(a: Access) -> bool needs { std.Unsafe } { wayland.load(a.at, ACCESS_FAULTED) }
+@inline(always) priv fn Access.set_faulted(a: Access, on: bool) needs { std.Unsafe } { wayland.store(a.at, ACCESS_FAULTED, on) }
+
+/// Where [[Access.faulted]] is kept. The signal handler sets it.
+priv const ACCESS_FAULTED: u64 = 12
+
+/// This thread's record, or a null one if it never read a pool.
+priv fn Access.current() -> Access needs { std.Unsafe, wayland.C } {
+    Access { at: wayland.C.pthread_getspecific(wayland.C.shm_access_key_at().read()) }
+}
+
+/// Protects this thread while it reads the buffer: if the client takes the memory away, the thread
+/// reads zeros instead of dying. Every call needs an [[ShmBuffer.end_access]]. A thread can only
+/// read one pool at a time.
+pub fn ShmBuffer.begin_access(b: ShmBuffer) needs { std.Unsafe, wayland.C } {
+    let p = b.pool()
+    if p.is_sealed() { return }
+    let _ = wayland.C.pthread_once(wayland.C.shm_once_at().raw(), wayland.C.shm_on_first_access_at().raw())
+
+    let a = Access.current()
+    if a.at == 0 {
+        a = Access { at: wayland.zalloc(ACCESS_SIZE) }
+        if a.at == 0 { return }
+        let _ = wayland.C.pthread_setspecific(wayland.C.shm_access_key_at().read(), a.at)
+    }
+    if a.pool().at != 0 && a.pool() != p { wayland.die(c"Incorrect pool passed for current thread\n") }
+    a.set_pool(p)
+    a.set_depth(a.depth() + 1)
+}
+
+/// Ends [[ShmBuffer.begin_access]]. A client that took the memory away meanwhile gets an error.
+pub fn ShmBuffer.end_access(b: ShmBuffer) needs { wayland.Native } {
+    if b.pool().is_sealed() { return }
+    let a = Access.current()
+    if a.at == 0 || a.depth() < 1 { wayland.die(c"sigbus_data is NULL or wl_shm_buffer_begin_access wasn't called before\n") }
+    a.set_depth(a.depth() - 1)
+    if a.depth() > 0 { return }
+
+    if a.faulted() {
+        if !b.resource().is_null() {
+            post_error(b.resource(), SHM_ERROR_INVALID_FD, c"error accessing SHM buffer")
+        } else if !b.client().is_null() {
+            b.client().post_implementation_error(c"Error accessing SHM buffer of a wl_buffer resource which has already been destroyed".as_ptr())
+        }
+        a.set_faulted(false)
+    }
+    a.set_pool(ShmMemory { at: 0 })
+}
+
+/// `SA_SIGINFO | SA_NODEFER`.
+priv const SIGBUS_FLAGS: u64 = 0x4000_0004
+
+/// Installs the signal handler, once per process.
+@c_fn("wl_shm_on_first_access")
+pub fn on_first_access() {
+    provide { std.Unsafe, wayland.C } {
+        // A `struct sigaction`: the handler, 1024 bits of blocked signals, the flags and a word that
+        // the C library fills in.
+        let action: [u64; 19] = [0; 19]
+        action[0] = wayland.C.shm_on_sigbus_at().raw()
+        action[17] = SIGBUS_FLAGS
+        let _ = wayland.C.sigaction(SIGBUS, action, wayland.C.shm_old_action_at().raw())
+        let _ = wayland.C.pthread_key_create(wayland.C.shm_access_key_at().raw(), wayland.C.free_at().raw())
+    }
+}
+
+/// The number of `size` bytes at `at`. The signal handler may not use pointers, so the C library
+/// reads for it.
+priv fn word_at(at: u64, size: u64 = 8) -> u64 needs { wayland.C } {
+    let word = wayland.Word { value: 0 }
+    let _ = wayland.C.copy_word(mut word, at, size)
+    word.value
+}
+
+/// Handles SIGBUS. When this thread touches a part of its pool that the client took away, zeros take
+/// the place of the whole pool and the thread goes on. Any other SIGBUS is raised again without
+/// this handler.
+@c_fn("wl_shm_on_sigbus", signal_safe: true)
+pub fn on_sigbus(signal: i32, info: u64, context: u64) needs { wayland.C } {
+    let key = word_at(wayland.C.shm_access_key_at().raw(), 4)
+    let access = wayland.C.pthread_getspecific(key.to_u32())
+    let pool = if access == 0 { 0 } else { word_at(access) }
+    if pool != 0 {
+        let data = word_at(pool + POOL_DATA)
+        let size = word_at(pool + POOL_LENGTH)
+        // The address that was touched follows three numbers in a `siginfo_t`.
+        let touched = word_at(info + 16)
+        if touched >= data && touched - data < size && wayland.C.mmap(data, size, wayland.PROT_READ_WRITE, MAP_ZEROS_OVER, 0, 0) != wayland.MAP_FAILED {
+            let _ = wayland.C.memset(access + ACCESS_FAULTED, 1, 1)
+            return
+        }
+    }
+    let _ = wayland.C.restore_sigaction(SIGBUS, wayland.C.shm_old_action_at().raw(), 0)
+    let _ = wayland.C.raise(SIGBUS)
+}

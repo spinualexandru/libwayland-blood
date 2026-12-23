@@ -1,0 +1,143 @@
+// Port of wl_signal and wl_priv_signal in libwayland's src/wayland-server.c.
+namespace wayland.server
+
+/// `struct wl_listener`: a C callback and its link in a signal's list. The callback gets the
+/// listener itself and the signal's data, so programs embed listeners in their own structs.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Listener { pub at: u64 }
+
+pub const LISTENER_SIZE: u64 = 24
+
+/// The listener's place in a signal. Remove it from the list to stop listening.
+@inline(always) pub fn Listener.link(l: Listener) -> wayland.List { wayland.List { at: l.at } }
+/// The address of the callback, a `wl_notify_func_t`.
+@inline(always) pub fn Listener.notify(l: Listener) -> u64 needs { std.Unsafe } { wayland.load(l.at, 16) }
+@inline(always) pub fn Listener.set_notify(l: Listener, f: u64) needs { std.Unsafe } { wayland.store(l.at, 16, f) }
+
+@inline(always) priv fn Listener.from_link(link: wayland.List) -> Listener { Listener { at: link.at } }
+priv fn Listener.call(l: Listener, data: u64) needs { std.Unsafe, wayland.Call } { wayland.Call.notify(l.notify(), l.at, data) }
+
+/// The first listener in `list` whose callback is `notify`, or a null one.
+priv fn find_listener(list: wayland.List, notify: u64) -> Listener needs { std.Unsafe } {
+    let link = list.next()
+    while link != list {
+        let l = Listener.from_link(link)
+        if l.notify() == notify { return l }
+        link = link.next()
+    }
+    Listener { at: 0 }
+}
+
+/// `struct wl_signal`: a list of listeners, for programs to embed in their own structs.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Signal { pub at: u64 }
+
+pub const SIGNAL_SIZE: u64 = 16
+
+@inline(always) pub fn Signal.listeners(s: Signal) -> wayland.List { wayland.List { at: s.at } }
+@inline(always) pub fn Signal.init(s: Signal) needs { std.Unsafe } { s.listeners().init() }
+@inline(always) pub fn Signal.add(s: Signal, l: Listener) needs { std.Unsafe } { s.listeners().prev().insert(l.link()) }
+/// The listener whose callback is `notify`, or a null one.
+@inline(always) pub fn Signal.get(s: Signal, notify: u64) -> Listener needs { std.Unsafe } { find_listener(s.listeners(), notify) }
+
+/// Calls every listener. A callback may remove its own listener, but no other. See
+/// [[Signal.emit_mutable]].
+pub fn Signal.emit(s: Signal, data: u64) needs { std.Unsafe, wayland.Call } {
+    let list = s.listeners()
+    let link = list.next()
+    while link != list {
+        let next = link.next()
+        Listener.from_link(link).call(data)
+        link = next
+    }
+}
+
+/// Calls every listener, while callbacks may add and remove any of them. A listener that is
+/// removed before its turn is not called, and neither is one that is added meanwhile.
+pub fn Signal.emit_mutable(s: Signal, data: u64) needs { wayland.Native } {
+    let list = s.listeners()
+    if list.is_empty() { return }
+
+    // Two marker listeners go into the list: what is left of `cursor` was called, and what is right
+    // of `end` is new. Other code can walk the list meanwhile, so they need a callback too.
+    let markers = wayland.zalloc(LISTENER_SIZE * 2)
+    if markers == 0 { wayland.die(c"out of memory while emitting a signal\n") }
+    let cursor = Listener { at: markers }
+    let end = Listener { at: markers + LISTENER_SIZE }
+    cursor.set_notify(wayland.C.ignore_signal_at().raw())
+    end.set_notify(wayland.C.ignore_signal_at().raw())
+    list.insert(cursor.link())
+    list.prev().insert(end.link())
+
+    while cursor.link().next() != end.link() {
+        let link = cursor.link().next()
+        cursor.link().remove()
+        link.insert(cursor.link())
+        Listener.from_link(link).call(data)
+    }
+
+    cursor.link().remove()
+    end.link().remove()
+    wayland.C.free(markers)
+}
+
+/// The callback of the markers in [[Signal.emit_mutable]].
+@c_fn("wl_ignore_signal")
+pub fn ignore_signal(listener: u64, data: u64) {}
+
+/// `struct wl_priv_signal`: a signal of the library's own objects. Listeners can come and go while
+/// it is emitted.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct PrivSignal { pub at: u64 }
+
+pub const PRIV_SIGNAL_SIZE: u64 = 32
+
+@inline(always) priv fn PrivSignal.listeners(s: PrivSignal) -> wayland.List { wayland.List { at: s.at } }
+/// The listeners whose turn is still to come, while the signal is emitted.
+@inline(always) priv fn PrivSignal.waiting(s: PrivSignal) -> wayland.List { wayland.List { at: s.at + 16 } }
+
+@inline(always)
+pub fn PrivSignal.init(s: PrivSignal) needs { std.Unsafe } {
+    s.listeners().init()
+    s.waiting().init()
+}
+
+/// Adds a listener. One that is added while the signal is emitted is called from the next time on.
+@inline(always) pub fn PrivSignal.add(s: PrivSignal, l: Listener) needs { std.Unsafe } { s.listeners().prev().insert(l.link()) }
+
+/// The listener whose callback is `notify`, or a null one.
+pub fn PrivSignal.get(s: PrivSignal, notify: u64) -> Listener needs { std.Unsafe } {
+    let l = find_listener(s.listeners(), notify)
+    if l.at != 0 { return l }
+    find_listener(s.waiting(), notify)
+}
+
+/// Ends the signal without calling anyone. Listeners that are still on it can be removed later.
+@inline(always) pub fn PrivSignal.detach(s: PrivSignal) needs { std.Unsafe } { s.listeners().remove() }
+
+/// Calls every listener. This reverses their order for the next time, as in upstream.
+pub fn PrivSignal.emit(s: PrivSignal, data: u64) needs { std.Unsafe, wayland.Call } {
+    s.waiting().insert_list(s.listeners())
+    s.listeners().init()
+    // Take one listener at a time, so callbacks can remove any of the others.
+    while !s.waiting().is_empty() {
+        let link = s.waiting().next()
+        link.remove()
+        s.listeners().insert(link)
+        Listener.from_link(link).call(data)
+    }
+}
+
+/// Calls every listener for the last time. Each is unlinked first, because many programs free
+/// their destroy listeners without removing them.
+pub fn PrivSignal.final_emit(s: PrivSignal, data: u64) needs { std.Unsafe, wayland.Call } {
+    while !s.listeners().is_empty() {
+        let link = s.listeners().next()
+        link.remove()
+        link.init()
+        Listener.from_link(link).call(data)
+    }
+}

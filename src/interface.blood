@@ -1,0 +1,192 @@
+// Port of the message signature code in libwayland's src/connection.c.
+namespace wayland
+
+/// `struct wl_interface`: a protocol interface's name, version and messages, as the scanner
+/// writes them into C data.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Interface { pub at: u64 }
+
+/// The address of the interface's NUL-terminated name.
+@inline(always) pub fn Interface.name(i: Interface) -> u64 needs { std.Unsafe } { load(i.at, 0) }
+@inline(always) pub fn Interface.version(i: Interface) -> i32 needs { std.Unsafe } { load(i.at, 8) }
+@inline(always) pub fn Interface.method_count(i: Interface) -> i32 needs { std.Unsafe } { load(i.at, 12) }
+/// The request with this opcode, which must be below [[Interface.method_count]].
+@inline(always)
+pub fn Interface.method(i: Interface, opcode: u32) -> Message needs { std.Unsafe } {
+    Message { at: load<u64>(i.at, 16) + opcode.to_u64() * MESSAGE_SIZE }
+}
+@inline(always) pub fn Interface.event_count(i: Interface) -> i32 needs { std.Unsafe } { load(i.at, 24) }
+/// The event with this opcode, which must be below [[Interface.event_count]].
+@inline(always)
+pub fn Interface.event(i: Interface, opcode: u32) -> Message needs { std.Unsafe } {
+    Message { at: load<u64>(i.at, 32) + opcode.to_u64() * MESSAGE_SIZE }
+}
+
+/// Whether both describe the same interface. Each shared object can carry its own copy of an
+/// interface's data, so two different addresses can still be equal by name.
+pub fn Interface.equal(a: Interface, b: Interface) -> bool needs { std.Unsafe, C } {
+    a == b || C.strcmp(a.name(), b.name()) == 0
+}
+
+/// `struct wl_message`: the name, signature and argument types of one request or event.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Message { pub at: u64 }
+
+priv const MESSAGE_SIZE: u64 = 24
+
+/// The address of the message's NUL-terminated name.
+@inline(always) pub fn Message.name(m: Message) -> u64 needs { std.Unsafe } { load(m.at, 0) }
+/// The address of the message's NUL-terminated signature.
+@inline(always) pub fn Message.signature(m: Message) -> u64 needs { std.Unsafe } { load(m.at, 8) }
+/// The interface of argument `i`. It is null for an argument that is no object, or one of any interface.
+@inline(always) pub fn Message.type_at(m: Message, i: u64) -> Interface needs { std.Unsafe } { Interface { at: load(load<u64>(m.at, 16), i * 8) } }
+
+/// The interface of the object the message creates. It is null if there is none, or if the sender
+/// chooses it.
+pub fn Message.created_type(m: Message) -> Interface needs { std.Unsafe } {
+    let s = m.decode_signature()
+    for i in 0..s.count {
+        if s.types[i] == .NewId { return m.type_at(i) }
+    }
+    NO_INTERFACE
+}
+
+/// The interface version this message appeared in.
+pub fn Message.since(m: Message) -> i32 needs { std.Unsafe, C } {
+    // Most messages are from version 1, which the signature leaves out.
+    if load<u8>(m.signature(), 0) > '9' { return 1 }
+    let since = C.atoi(m.signature())
+    if since == 0 { 1 } else { since }
+}
+
+/// How many array arguments the message has.
+pub fn Message.count_arrays(m: Message) -> u64 needs { std.Unsafe } {
+    let count: u64 = 0
+    let at = m.signature()
+    loop {
+        let letter: u8 = load(at, 0)
+        if letter == 0 { break count }
+        if letter == 'a' { count += 1 }
+        at += 1
+    }
+}
+
+/// The type of one message argument.
+@derive(Copy, Eq)
+pub enum ArgType {
+    /// The signature has no more arguments.
+    End
+    Int
+    Uint
+    Fixed
+    String
+    Object
+    NewId
+    Array
+    Fd
+}
+
+/// One argument of a signature.
+@derive(Copy)
+pub struct ArgDetails {
+    pub kind: ArgType
+    /// Whether the argument may be null.
+    pub nullable: bool
+    /// The address of the rest of the signature.
+    pub rest: u64
+}
+
+/// The first argument of the signature at `signature`. Version digits are skipped.
+@inline
+pub fn next_argument(signature: u64) -> ArgDetails needs { std.Unsafe } {
+    let nullable = false
+    let at = signature
+    loop {
+        let letter: u8 = load(at, 0)
+        if letter == 0 { break ArgDetails { kind: .End, nullable, rest: at } }
+        at += 1
+        let kind: ArgType = match letter {
+            'i' => .Int
+            'u' => .Uint
+            'f' => .Fixed
+            's' => .String
+            'o' => .Object
+            'n' => .NewId
+            'a' => .Array
+            'h' => .Fd
+            _ => .End
+        }
+        if kind != .End { break ArgDetails { kind, nullable, rest: at } }
+        if letter == '?' { nullable = true }
+    }
+}
+
+/// How many arguments a signature has.
+pub fn count_arguments(signature: u64) -> u64 needs { std.Unsafe } {
+    let count: u64 = 0
+    let arg = next_argument(signature)
+    while arg.kind != .End {
+        count += 1
+        arg = next_argument(arg.rest)
+    }
+    count
+}
+
+/// A decoded signature. Every message needs its own several times on its way through the library,
+/// so it is decoded once and kept with the message.
+@derive(Copy)
+pub struct Signature {
+    /// How many arguments there are.
+    pub count: u64
+    /// Their types, and `End` behind the last one.
+    pub types: [ArgType; 20]
+    /// The arguments that may be null, and those that are descriptors. The lowest bit stands for the
+    /// first argument.
+    pub nullable: u32
+    pub fds: u32
+    /// How many arguments are arrays.
+    pub arrays: u8
+    /// The signature has more arguments than [[MAX_ARGS]], and those are left out here.
+    pub is_too_long: bool
+}
+
+/// Decodes the message's signature.
+pub fn Message.decode_signature(m: Message) -> Signature needs { std.Unsafe } {
+    let s = Signature { count: 0, types: [.End; 20], nullable: 0, fds: 0, arrays: 0, is_too_long: false }
+    let arg = next_argument(m.signature())
+    let bit: u32 = 1
+    while arg.kind != .End {
+        if s.count == MAX_ARGS {
+            s.is_too_long = true
+            break
+        }
+        s.types[s.count] = arg.kind
+        if arg.nullable { s.nullable |= bit }
+        if arg.kind == .Fd { s.fds |= bit }
+        if arg.kind == .Array { s.arrays += 1 }
+        s.count += 1
+        bit <<= 1
+        arg = next_argument(arg.rest)
+    }
+    s
+}
+
+/// Whether argument `i` may be null.
+@inline(always) pub fn Signature.is_nullable(s: Signature, i: u64) -> bool { s.nullable >> i.to_u32() & 1 != 0 }
+
+/// `struct wl_object`: what a proxy and a resource have in common.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Object { pub at: u64 }
+
+pub const OBJECT_SIZE: u64 = 24
+
+@inline(always) pub fn Object.interface(o: Object) -> Interface needs { std.Unsafe } { Interface { at: load(o.at, 0) } }
+@inline(always) pub fn Object.set_interface(o: Object, i: Interface) needs { std.Unsafe } { store(o.at, 0, i.at) }
+/// The table of C functions that handle this object's messages, or a dispatcher's own data.
+@inline(always) pub fn Object.implementation(o: Object) -> u64 needs { std.Unsafe } { load(o.at, 8) }
+@inline(always) pub fn Object.set_implementation(o: Object, at: u64) needs { std.Unsafe } { store(o.at, 8, at) }
+@inline(always) pub fn Object.id(o: Object) -> u32 needs { std.Unsafe } { load(o.at, 16) }
+@inline(always) pub fn Object.set_id(o: Object, id: u32) needs { std.Unsafe } { store(o.at, 16, id) }

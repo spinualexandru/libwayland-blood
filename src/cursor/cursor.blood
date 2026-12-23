@@ -1,0 +1,304 @@
+// Port of libwayland's cursor/wayland-cursor.c and cursor/os-compatibility.c.
+//
+// A theme is loaded as a whole. Its pictures go into one file that the compositor maps too, and
+// become buffers when they are asked for.
+namespace wayland.cursor
+
+/// The client library as this one uses it. Programs provide [[Requests.Live]], which is the port's
+/// own, together with [[wayland.Call]]. The C library has a layer for the `libwayland-client` that
+/// its program loaded, whichever that is.
+///
+/// Arguments cross like those of [[wayland.client.Proxy.request]].
+pub service Requests {
+    fn send(p: wayland.client.Proxy, opcode: u32, args: [u64]);
+    /// Sends a request that makes an object, and returns that.
+    fn create(p: wayland.client.Proxy, opcode: u32, args: [u64], interface: wayland.Interface) -> wayland.client.Proxy;
+    /// Sends a request that ends the object, and destroys its proxy.
+    fn destroy(p: wayland.client.Proxy, opcode: u32);
+}
+
+pub layer Requests.Live: Requests needs { std.Unsafe, wayland.C } {
+    fn send(p: wayland.client.Proxy, opcode: u32, args: [u64]) { let _ = p.request(opcode, args) }
+    fn create(p: wayland.client.Proxy, opcode: u32, args: [u64], interface: wayland.Interface) -> wayland.client.Proxy {
+        p.request(opcode, args, interface)
+    }
+    fn destroy(p: wayland.client.Proxy, opcode: u32) { let _ = p.request(opcode, [], wayland.NO_INTERFACE, wayland.client.MARSHAL_DESTROY) }
+}
+
+/// `struct wl_cursor_theme`: cursors, with their pictures in memory that the compositor shares.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Theme { pub at: u64 }
+
+priv const THEME_SIZE: u64 = 40
+
+pub fn Theme.is_null(t: Theme) -> bool { t.at == 0 }
+/// The first cursor of a linked list.
+priv fn Theme.first(t: Theme) -> Cursor needs { std.Unsafe } { Cursor { at: wayland.load(t.at, 0) } }
+priv fn Theme.set_first(t: Theme, c: Cursor) needs { std.Unsafe } { wayland.store(t.at, 0, c.at) }
+/// The `wl_shm_pool`.
+priv fn Theme.pool(t: Theme) -> wayland.client.Proxy needs { std.Unsafe } { wayland.client.Proxy { at: wayland.load(t.at, 8) } }
+/// The address the pool is mapped to.
+priv fn Theme.data(t: Theme) -> u64 needs { std.Unsafe } { wayland.load(t.at, 16) }
+priv fn Theme.set_data(t: Theme, data: u64) needs { std.Unsafe } { wayland.store(t.at, 16, data) }
+/// The size of the pool, and how much of it has pictures.
+priv fn Theme.size(t: Theme) -> u32 needs { std.Unsafe } { wayland.load(t.at, 24) }
+priv fn Theme.set_size(t: Theme, size: u32) needs { std.Unsafe } { wayland.store(t.at, 24, size) }
+priv fn Theme.used(t: Theme) -> u32 needs { std.Unsafe } { wayland.load(t.at, 28) }
+priv fn Theme.set_used(t: Theme, used: u32) needs { std.Unsafe } { wayland.store(t.at, 28, used) }
+priv fn Theme.fd(t: Theme) -> i32 needs { std.Unsafe } { wayland.load(t.at, 32) }
+
+/// `struct wl_cursor`: a cursor with one picture, or several if it is animated. Its pictures and its
+/// name are in the same allocation.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Cursor { pub at: u64 }
+
+priv const CURSOR_SIZE: u64 = 40
+
+pub fn Cursor.is_null(c: Cursor) -> bool { c.at == 0 }
+pub fn Cursor.image_count(c: Cursor) -> u32 needs { std.Unsafe } { wayland.load(c.at, 0) }
+/// Picture `i`, which must be below [[Cursor.image_count]].
+pub fn Cursor.image(c: Cursor, i: u32) -> Image needs { std.Unsafe } { Image { at: wayland.load(wayland.load<u64>(c.at, 8), i.to_u64() * 8) } }
+/// The address of the NUL-terminated name.
+pub fn Cursor.name(c: Cursor) -> u64 needs { std.Unsafe } { wayland.load(c.at, 16) }
+/// How many milliseconds the animation takes, or 0 for a still picture.
+priv fn Cursor.total_delay(c: Cursor) -> u32 needs { std.Unsafe } { wayland.load(c.at, 24) }
+priv fn Cursor.next(c: Cursor) -> Cursor needs { std.Unsafe } { Cursor { at: wayland.load(c.at, 32) } }
+
+/// `struct wl_cursor_image`: one picture of a cursor.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Image { pub at: u64 }
+
+priv const IMAGE_SIZE: u64 = 48
+
+pub fn Image.width(i: Image) -> u32 needs { std.Unsafe } { wayland.load(i.at, 0) }
+pub fn Image.height(i: Image) -> u32 needs { std.Unsafe } { wayland.load(i.at, 4) }
+/// The spot of the picture that points, for `wl_pointer.set_cursor`.
+pub fn Image.hotspot_x(i: Image) -> u32 needs { std.Unsafe } { wayland.load(i.at, 8) }
+pub fn Image.hotspot_y(i: Image) -> u32 needs { std.Unsafe } { wayland.load(i.at, 12) }
+/// For how many milliseconds an animation shows the picture.
+pub fn Image.delay(i: Image) -> u32 needs { std.Unsafe } { wayland.load(i.at, 16) }
+priv fn Image.theme(i: Image) -> Theme needs { std.Unsafe } { Theme { at: wayland.load(i.at, 24) } }
+/// The `wl_buffer`, or null before anyone asked for it.
+priv fn Image.made_buffer(i: Image) -> wayland.client.Proxy needs { std.Unsafe } { wayland.client.Proxy { at: wayland.load(i.at, 32) } }
+/// Where the pixels are in the pool.
+priv fn Image.offset(i: Image) -> u32 needs { std.Unsafe } { wayland.load(i.at, 40) }
+
+/// The cursors of the theme called `name`, `size` pixels high or as close to that as the theme has
+/// them. Without that theme these are the cursors of `default`, or else built-in ones. The theme is
+/// null if `size` is not positive or too large, or if there is no memory to share.
+pub fn Theme.load(name: str, size: i32, shm: wayland.client.Shm, icon_dir: str = ICON_DIR) -> Theme needs { std.Unsafe, wayland.C, std.sys.Env, std.sys.Fs, Requests } {
+    let none = Theme { at: 0 }
+    // The pool starts out with room for one picture.
+    if size <= 0 || size.to_i64() * size.to_i64() > (std.i32.MAX / 4).to_i64() { return none }
+    let t = Theme { at: wayland.zalloc(THEME_SIZE) }
+    if t.is_null() { return none }
+    if !t.create_pool(shm.proxy, (size * size * 4).to_u32()) {
+        wayland.C.free(t.at)
+        return none
+    }
+
+    t.add_theme(name, size.to_u32(), icon_dir)
+    if t.first().is_null() && name != "default" { t.add_theme("default", size.to_u32(), icon_dir) }
+    if t.first().is_null() {
+        for d in DRAWINGS {
+            for n in d.names { t.add(n, [draw(d)]) }
+        }
+    }
+    t
+}
+
+/// Destroys the theme with its cursors and their buffers.
+pub fn Theme.destroy(t: Theme) needs { std.Unsafe, wayland.C, Requests } {
+    let c = t.first()
+    while !c.is_null() {
+        for i in 0..c.image_count() {
+            let buffer = c.image(i).made_buffer()
+            if !buffer.is_null() { Requests.destroy(buffer, wayland.BUFFER_DESTROY) }
+        }
+        let next = c.next()
+        wayland.C.free(c.at)
+        c = next
+    }
+    Requests.destroy(t.pool(), wayland.SHM_POOL_DESTROY)
+    let _ = wayland.C.munmap(t.data(), t.size().to_u64())
+    let _ = wayland.C.close(t.fd())
+    wayland.C.free(t.at)
+}
+
+/// The theme's cursor called `name`, or a null one. It lives as long as the theme.
+pub fn Theme.cursor(t: Theme, name: str) -> Cursor needs { std.Unsafe } {
+    let c = t.first()
+    while !c.is_null() && !wayland.c_equals(c.name(), name) { c = c.next() }
+    c
+}
+
+/// Adds the cursors that `name` has and the theme does not have yet.
+priv fn Theme.add_theme(t: Theme, name: str, size: u32, icon_dir: str) needs { std.Unsafe, wayland.C, std.sys.Env, std.sys.Fs, Requests } {
+    for file in find_cursors(name, icon_dir) {
+        if !t.cursor(file.name).is_null() { continue }
+        // A theme can have other files between its cursors.
+        let frames = try { read_cursor(file.path, size)? } catch { std.sys.IoError { .. } | BadCursor {} => continue }
+        t.add(file.name, frames)
+    }
+}
+
+/// Adds a cursor with the pictures `frames`, up to the first one that there is no room for.
+priv fn Theme.add(t: Theme, name: str, frames: [Frame]) needs { std.Unsafe, wayland.C, Requests } {
+    let images = CURSOR_SIZE + frames.len() * 8
+    let text = images + frames.len() * IMAGE_SIZE
+    let c = Cursor { at: wayland.zalloc(text + name.len() + 1) }
+    if c.is_null() { return }
+
+    let count: u32 = 0
+    let total_delay: u32 = 0
+    for f in frames {
+        let len = f.pixels.len()
+        let offset = t.reserve(len) ?? break
+        let _ = wayland.C.copy_in(t.data() + offset.to_u64(), f.pixels, len)
+
+        let i = Image { at: c.at + images + count.to_u64() * IMAGE_SIZE }
+        wayland.store(i.at, 0, [f.width, f.height, f.hotspot_x, f.hotspot_y, f.delay])
+        wayland.store(i.at, 24, t.at)
+        wayland.store(i.at, 40, offset)
+        wayland.store(c.at + CURSOR_SIZE, count.to_u64() * 8, i.at)
+        total_delay = total_delay.wrapping_add(f.delay)
+        count += 1
+    }
+    if count == 0 { return wayland.C.free(c.at) }
+
+    let _ = wayland.C.copy_in(c.at + text, name, name.len())
+    wayland.store(c.at, 0, count)
+    wayland.store(c.at, 8, c.at + CURSOR_SIZE)
+    wayland.store(c.at, 16, c.at + text)
+    wayland.store(c.at, 24, total_delay)
+    wayland.store(c.at, 32, t.first().at)
+    t.set_first(c)
+}
+
+/// The picture as something to attach to a surface. It belongs to the theme.
+pub fn Image.buffer(i: Image) -> wayland.client.Buffer needs { std.Unsafe, wayland.C, Requests } {
+    if i.made_buffer().is_null() {
+        let args: [u64; 6] = [0, i.offset().to_u64(), i.width().to_u64(), i.height().to_u64(), i.width().to_u64() * 4, wayland.client.SHM_FORMAT_ARGB8888.to_u64()]
+        wayland.store(i.at, 32, Requests.create(i.theme().pool(), wayland.SHM_POOL_CREATE_BUFFER, args, wayland.buffer_interface()).at)
+    }
+    wayland.client.Buffer { proxy: i.made_buffer() }
+}
+
+/// The index of the picture to show `time` milliseconds after the animation started, and for how
+/// many more milliseconds to show it. The second is 0 if the cursor never changes.
+pub fn Cursor.frame_and_duration(c: Cursor, time: u32) -> (u32, u32) needs { std.Unsafe } {
+    if c.image_count() == 1 || c.total_delay() == 0 { return (0, 0) }
+    let i: u32 = 0
+    let left = time % c.total_delay()
+    // A picture without a delay stops the animation. No theme has been seen with one.
+    while c.image(i).delay() != 0 && c.image(i).delay() <= left {
+        left -= c.image(i).delay()
+        i += 1
+    }
+    // The 1 says that the cursor does change.
+    (i, if left >= c.image(i).delay() { 1 } else { c.image(i).delay() - left })
+}
+
+/// The index of the picture to show `time` milliseconds after the animation started.
+pub fn Cursor.frame(c: Cursor, time: u32) -> u32 needs { std.Unsafe } { c.frame_and_duration(time).0 }
+
+/// Makes the file for the pictures and shares it with the server.
+priv fn Theme.create_pool(t: Theme, shm: wayland.client.Proxy, size: u32) -> bool needs { std.Unsafe, wayland.C, Requests } {
+    let fd = create_anonymous_file(size.to_i64())
+    if fd < 0 { return false }
+    let data = wayland.C.mmap(0, size.to_u64(), wayland.PROT_READ_WRITE, wayland.MAP_SHARED, fd, 0)
+    if data != wayland.MAP_FAILED {
+        let pool = Requests.create(shm, wayland.SHM_CREATE_POOL, [0, fd.to_u64(), size.to_u64()], wayland.shm_pool_interface())
+        if !pool.is_null() {
+            wayland.store(t.at, 8, pool.at)
+            t.set_data(data)
+            t.set_size(size)
+            wayland.store(t.at, 32, fd)
+            return true
+        }
+        let _ = wayland.C.munmap(data, size.to_u64())
+    }
+    let _ = wayland.C.close(fd)
+    false
+}
+
+/// Room for `len` more bytes, as an offset into the pool.
+priv fn Theme.reserve(t: Theme, len: u64) -> Option<u32> needs { std.Unsafe, wayland.C, Requests } {
+    let end = t.used().to_u64() + len
+    if end > t.size().to_u64() && !t.grow(2 * t.size().to_u64() + len) { return .None }
+    let offset = t.used()
+    t.set_used(end.to_u32())
+    .Some(offset)
+}
+
+/// Makes the pool `size` bytes large. It keeps its size if that fails.
+priv fn Theme.grow(t: Theme, size: u64) -> bool needs { std.Unsafe, wayland.C, Requests } {
+    // The protocol has the size as an `int`.
+    if size > std.i32.MAX.to_u64() || !resize_anonymous_file(t.fd(), size.to_i64()) { return false }
+    let data = wayland.C.mremap(t.data(), t.size().to_u64(), size, wayland.MREMAP_MAYMOVE)
+    if data == wayland.MAP_FAILED { return false }
+    t.set_data(data)
+    t.set_size(size.to_u32())
+    Requests.send(t.pool(), wayland.SHM_POOL_RESIZE, [size])
+    true
+}
+
+/// `MFD_CLOEXEC | MFD_ALLOW_SEALING`.
+priv const MFD_SEALABLE: u32 = 3
+priv const MFD_NOEXEC_SEAL: u32 = 8
+priv const O_CLOEXEC: i32 = 0o2000000
+priv const ENOENT: i32 = 2
+priv const EOPNOTSUPP: i32 = 95
+priv const SIGALRM: i32 = 14
+
+/// A file of `size` bytes without a name, or -1. It is kept in memory and cannot shrink, so the
+/// server can read it without fear of a `SIGBUS`. If the system has no such files, it is a deleted
+/// one in `XDG_RUNTIME_DIR`.
+priv fn create_anonymous_file(size: i64) -> i32 needs { std.Unsafe, wayland.C } {
+    let fd = wayland.C.memfd_create(c"wayland-cursor", MFD_SEALABLE | MFD_NOEXEC_SEAL)
+    // Before version 6.3, Linux does not know the second flag.
+    if fd < 0 && wayland.errno() == wayland.EINVAL { fd = wayland.C.memfd_create(c"wayland-cursor", MFD_SEALABLE) }
+    if fd >= 0 {
+        let _ = wayland.C.fcntl(fd, wayland.F_ADD_SEALS, wayland.F_SEAL_SHRINK | wayland.F_SEAL_SEAL)
+    } else {
+        fd = create_deleted_file()
+        if fd < 0 { return -1 }
+    }
+    if !resize_anonymous_file(fd, size) {
+        let _ = wayland.C.close(fd)
+        return -1
+    }
+    fd
+}
+
+priv fn create_deleted_file() -> i32 needs { std.Unsafe, wayland.C } {
+    let dir = wayland.C.getenv(c"XDG_RUNTIME_DIR")
+    if dir == 0 || wayland.load<u8>(dir, 0) != '/' {
+        wayland.set_errno(ENOENT)
+        return -1
+    }
+    let path = wayland.c_bytes(dir)
+    path.push_str("/wayland-cursor-shared-XXXXXX\0")
+    let fd = wayland.C.mkostemp(mut path, O_CLOEXEC)
+    if fd >= 0 { let _ = wayland.C.unlink_path(path) }
+    fd
+}
+
+/// Makes the file `size` bytes large, with room for all of them on its disk if that can be had.
+priv fn resize_anonymous_file(fd: i32, size: i64) -> bool needs { std.Unsafe, wayland.C } {
+    // An alarm that goes off again and again would never let a large allocation finish.
+    let mask: [u64; 16] = [0; 16]
+    let old: [u64; 16] = [0; 16]
+    let _ = wayland.C.sigaddset(mut mask, SIGALRM)
+    let _ = wayland.C.swap_sigmask(wayland.SIG_BLOCK, mask, mut old)
+    let failure = wayland.C.posix_fallocate(fd, 0, size)
+    while failure == wayland.EINTR { failure = wayland.C.posix_fallocate(fd, 0, size) }
+    let _ = wayland.C.sigprocmask(wayland.SIG_SETMASK, old, 0)
+    // These two are how file systems say that they cannot reserve room.
+    if failure == wayland.EINVAL || failure == EOPNOTSUPP { return wayland.C.ftruncate(fd, size) >= 0 }
+    if failure != 0 { wayland.set_errno(failure) }
+    failure == 0
+}

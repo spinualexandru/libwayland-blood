@@ -1,0 +1,32 @@
+namespace wayland.scanner
+
+priv fn paragraphs(text: str) -> str {
+    let out = ""
+    push_paragraphs(mut out, text)
+    out
+}
+
+test "comments keep their lines and lose their indentation" {
+    let out = ""
+    push_own_comment(mut out, "\n    Copyright one\n\n  Copyright two\n  ")
+    assert out == "/*\n * Copyright one\n *\n * Copyright two\n */\n\n"
+}
+
+test "an empty text is no comment" {
+    let out = ""
+    push_own_comment(mut out, "")
+    push_comment(mut out, "  ")
+    assert out == ""
+}
+
+test "paragraphs are filled anew" {
+    let words = "word ".repeat(20)
+    let line = "word ".repeat(12).trim()
+    assert paragraphs(words) == "\t * $line\n\t * ${"word ".repeat(8).trim()}\n"
+    assert paragraphs("  one\n  two\n\n\n  three\n") == "\t * one two\n\t *\n\t * three\n"
+}
+
+test "a word that is too long gets a line of its own" {
+    let long = "x".repeat(90)
+    assert paragraphs("a $long b") == "\t * a\n\t * $long\n\t * b\n"
+}

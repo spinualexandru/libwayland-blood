@@ -1,0 +1,441 @@
+// Port of wl_closure in libwayland's src/connection.c.
+namespace wayland
+
+/// `union wl_argument`: one 8-byte slot that holds an argument of any type.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Argument { pub at: u64 }
+
+pub const ARGUMENT_SIZE: u64 = 8
+
+/// The most arguments a message can have.
+pub const MAX_ARGS: u64 = 20
+
+/// The value as a `u32`: an `int`, `uint`, `fixed`, `new_id` or `fd`.
+@inline(always) pub fn Argument.word(a: Argument) -> u32 needs { std.Unsafe } { load(a.at, 0) }
+@inline(always) pub fn Argument.set_word(a: Argument, v: u32) needs { std.Unsafe } { store(a.at, 0, v) }
+@inline(always) pub fn Argument.int(a: Argument) -> i32 needs { std.Unsafe } { load(a.at, 0) }
+@inline(always) pub fn Argument.set_int(a: Argument, v: i32) needs { std.Unsafe } { store(a.at, 0, v) }
+/// The value as an address: a string, an object or an array.
+@inline(always) pub fn Argument.address(a: Argument) -> u64 needs { std.Unsafe } { load(a.at, 0) }
+@inline(always) pub fn Argument.set_address(a: Argument, v: u64) needs { std.Unsafe } { store(a.at, 0, v) }
+
+/// `struct wl_closure`: a message with its arguments, on its way in or out. The bytes of received
+/// strings and arrays are kept in the same allocation. The decoded signature behind the C fields is
+/// an addition of this port.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Closure { pub at: u64 }
+
+priv const CLOSURE_SIZE: u64 = 248
+
+/// The largest message, header included.
+pub const MAX_MESSAGE_SIZE: u64 = 4096
+
+/// `ERANGE`: an argument changed size while the message was written.
+priv const ERANGE: i32 = 34
+/// `ENOMEM`: memory ran out.
+pub const ENOMEM: i32 = 12
+
+@inline(always) pub fn Closure.is_null(c: Closure) -> bool { c.at == 0 }
+@inline(always) pub fn Closure.count(c: Closure) -> u64 needs { std.Unsafe } { load<u32>(c.at, 0).to_u64() }
+@inline(always) pub fn Closure.message(c: Closure) -> Message needs { std.Unsafe } { Message { at: load(c.at, 8) } }
+@inline(always) pub fn Closure.opcode(c: Closure) -> u32 needs { std.Unsafe } { load(c.at, 16) }
+@inline(always) priv fn Closure.set_opcode(c: Closure, opcode: u32) needs { std.Unsafe } { store(c.at, 16, opcode) }
+@inline(always) pub fn Closure.sender_id(c: Closure) -> u32 needs { std.Unsafe } { load(c.at, 20) }
+@inline(always) priv fn Closure.set_sender_id(c: Closure, id: u32) needs { std.Unsafe } { store(c.at, 20, id) }
+/// Argument `i`, which must be below [[Closure.count]].
+@inline(always) pub fn Closure.arg(c: Closure, i: u64) -> Argument { Argument { at: c.at + 24 + i * ARGUMENT_SIZE } }
+/// The closure's place in an event queue.
+@inline(always) pub fn Closure.link(c: Closure) -> List { List { at: c.at + 184 } }
+@inline(always) pub fn Closure.from_link(l: List) -> Closure { Closure { at: l.at - 184 } }
+/// The address of the client proxy a queued event is for.
+@inline(always) pub fn Closure.proxy(c: Closure) -> u64 needs { std.Unsafe } { load(c.at, 200) }
+@inline(always) pub fn Closure.set_proxy(c: Closure, proxy: u64) needs { std.Unsafe } { store(c.at, 200, proxy) }
+
+/// What the message's signature says.
+@inline(always) pub fn Closure.signature(c: Closure) -> Signature needs { std.Unsafe } { load(c.at, 208) }
+
+/// A closure for `message`, which has the signature `s`, with `extra` more bytes behind it. A null
+/// one sets `errno`.
+priv fn Closure.create(message: Message, s: Signature, extra: u64) -> Closure needs { std.Unsafe, C } {
+    if s.is_too_long {
+        log(c"too many args (%d) for %s (signature %s)\n", count_arguments(message.signature()), message.name(), message.signature())
+        set_errno(EINVAL)
+        return Closure { at: 0 }
+    }
+    let size = CLOSURE_SIZE + extra
+    let c = Closure { at: zalloc(size) }
+    if c.is_null() {
+        log(c"could not allocate closure of size (%d) for %s (signature %s)\n", size, message.name(), message.signature())
+        set_errno(ENOMEM)
+        return c
+    }
+    store(c.at, 0, s.count.to_u32())
+    store(c.at, 8, message.at)
+    store(c.at, 208, s)
+    c.forget_fds()
+    c
+}
+
+/// Marks every descriptor argument as not owned, so destroying the closure closes none.
+pub fn Closure.forget_fds(c: Closure) needs { std.Unsafe } {
+    let s = c.signature()
+    if s.fds == 0 { return }
+    for i in 0..s.count {
+        if s.types[i] == .Fd { c.arg(i).set_int(-1) }
+    }
+}
+
+/// Packs `args`, an array of [[Argument]] slots, into a `message` with the signature `s` from
+/// `sender`. Descriptors are duplicated. Strings, arrays and objects are borrowed until the closure
+/// is sent. A null closure sets `errno`.
+pub fn Closure.marshal(sender: Object, opcode: u32, args: u64, message: Message, s: Signature) -> Closure needs { std.Unsafe, C } {
+    let c = Closure.create(message, s, 0)
+    if c.is_null() { return c }
+
+    for i in 0..s.count {
+        let from = Argument { at: args + i * ARGUMENT_SIZE }
+        let to = c.arg(i)
+        match s.types[i] {
+            .Int | .Uint | .Fixed => to.set_word(from.word())
+            .String | .Object => {
+                if from.address() == 0 && !s.is_nullable(i) { return c.reject_null(i) }
+                to.set_address(from.address())
+            }
+            .NewId => {
+                if from.address() == 0 { return c.reject_null(i) }
+                to.set_word(Object { at: from.address() }.id())
+            }
+            .Array => {
+                if from.address() == 0 { return c.reject_null(i) }
+                to.set_address(from.address())
+            }
+            .Fd => {
+                let fd = dupfd_cloexec(from.int(), 0)
+                if fd < 0 {
+                    c.destroy()
+                    log(c"error marshalling arguments for %s: dup failed: %s\n", message.name(), C.strerror(errno()))
+                    return Closure { at: 0 }
+                }
+                to.set_int(fd)
+            }
+            .End => {}
+        }
+    }
+
+    c.set_sender_id(sender.id())
+    c.set_opcode(opcode)
+    c
+}
+
+/// Drops a closure whose argument `i` is null but may not be.
+@cold
+priv fn Closure.reject_null(c: Closure, i: u64) -> Closure needs { std.Unsafe, C } {
+    let message = c.message()
+    c.destroy()
+    log(c"error marshalling arguments for %s (signature %s): null value passed for arg %i\n", message.name(), message.signature(), i)
+    set_errno(EINVAL)
+    Closure { at: 0 }
+}
+
+/// Unpacks the `size`-byte message at the front of `connection` and removes it from there. New
+/// ids are reserved in `objects`. Objects stay ids until [[Closure.lookup_objects]]. A null
+/// closure sets `errno`.
+pub fn Connection.demarshal(connection: Connection, size: u64, objects: ObjectMap, message: Message) -> Closure needs { std.Unsafe, C } {
+    // The sender's id and the opcode take two words.
+    if size < 8 {
+        log(c"message too short, invalid header\n")
+        connection.consume(size)
+        set_errno(EINVAL)
+        return Closure { at: 0 }
+    }
+
+    let s = message.decode_signature()
+    let arrays = s.arrays.to_u64() * ARRAY_SIZE
+    let c = Closure.create(message, s, arrays + size)
+    if c.is_null() {
+        connection.consume(size)
+        return c
+    }
+
+    let bytes = c.at + CLOSURE_SIZE + arrays
+    connection.peek(bytes, size)
+    c.set_sender_id(load(bytes, 0))
+    c.set_opcode(load<u32>(bytes, 4) & 0xffff)
+
+    let wire = Wire { closure: c, connection, objects, next: bytes + 8, end: bytes + (size & ~3), array: Array { at: c.at + CLOSURE_SIZE } }
+    let good = for i in 0..s.count {
+        if !wire.take(c.arg(i), s.types[i], s.is_nullable(i)) { break false }
+    } else { true }
+
+    connection.consume(size)
+    if good { return c }
+    // Closing descriptors can change the error the caller is about to read.
+    let code = errno()
+    c.destroy()
+    set_errno(code)
+    Closure { at: 0 }
+}
+
+/// A received message while it is unpacked.
+@derive(Copy)
+priv struct Wire {
+    closure: Closure
+    connection: Connection
+    objects: ObjectMap
+    /// The next word and the end of the last whole one.
+    next: u64
+    end: u64
+    /// The next unused `wl_array`.
+    array: Array
+}
+
+/// Unpacks one argument into `to`. False sets `errno`.
+priv fn Wire.take(mut w: Wire, to: Argument, kind: ArgType, is_nullable: bool) -> bool needs { std.Unsafe, C } {
+    let message = w.closure.message()
+    if kind == .Fd {
+        let .Some(fd) = w.connection.take_fd() else {
+            return w.refuse(c"file descriptor expected, object (%d), message %s(%s)\n")
+        }
+        to.set_int(fd)
+        return true
+    }
+
+    if w.next >= w.end { return w.refuse(c"message too short, object (%d), message %s(%s)\n") }
+    let word: u32 = load(w.next, 0)
+    w.next += 4
+
+    match kind {
+        .Int | .Uint | .Fixed => to.set_word(word)
+        .Object => {
+            to.set_word(word)
+            if word == 0 && !is_nullable { return message.refuse(c"NULL object received on non-nullable type, message %s(%s)\n") }
+        }
+        .NewId => {
+            to.set_word(word)
+            if word == 0 { return message.refuse(c"NULL new ID received on non-nullable type, message %s(%s)\n") }
+            if !w.objects.reserve_new(word) {
+                if errno() == EINVAL {
+                    log(c"not a valid new object id (%u), message %s(%s)\n", word.to_u64(), message.name(), message.signature())
+                }
+                return false
+            }
+        }
+        .String => {
+            if word == 0 {
+                if !is_nullable { return message.refuse(c"NULL string received on non-nullable type, message %s(%s)\n") }
+                to.set_address(0)
+                return true
+            }
+            let s = w.next
+            if !w.skip(word) { return w.refuse(c"message too short, object (%d), message %s(%s)\n") }
+            let len = word.to_u64() - 1
+            if load<u8>(s, len) != 0 { return message.refuse(c"string not nul-terminated, message %s(%s)\n") }
+            let used = C.strlen(s)
+            if used != len {
+                log(c"string has embedded nul at offset %zu, message %s(%s)\n", used, message.name(), message.signature())
+                set_errno(EINVAL)
+                return false
+            }
+            to.set_address(s)
+        }
+        .Array => {
+            let data = w.next
+            if !w.skip(word) { return w.refuse(c"message too short, object (%d), message %s(%s)\n") }
+            // No storage of its own marks an array whose bytes belong to the closure.
+            w.array.set_size(word.to_u64())
+            w.array.set_alloc(0)
+            w.array.set_data(data)
+            to.set_address(w.array.at)
+            w.array = Array { at: w.array.at + ARRAY_SIZE }
+        }
+        .Fd | .End => {}
+    }
+    true
+}
+
+/// Steps over `size` bytes and their padding. False means the message ends before that.
+priv fn Wire.skip(mut w: Wire, size: u32) -> bool {
+    let padded = padded_size(size)
+    if w.end - w.next < padded { return false }
+    w.next += padded
+    true
+}
+
+/// Logs what is wrong with the message, naming its sender.
+@cold
+priv fn Wire.refuse(w: Wire, fmt: std.ffi.CStr) -> bool needs { std.Unsafe, C } {
+    let message = w.closure.message()
+    log(fmt, w.closure.sender_id().to_u64(), message.name(), message.signature())
+    set_errno(EINVAL)
+    false
+}
+
+/// Logs what is wrong with a received message.
+@cold
+priv fn Message.refuse(m: Message, fmt: std.ffi.CStr) -> bool needs { std.Unsafe, C } {
+    log(fmt, m.name(), m.signature())
+    set_errno(EINVAL)
+    false
+}
+
+/// Whether `id` is an object this client destroyed but the server does not know about yet.
+pub fn ObjectMap.is_zombie(m: ObjectMap, id: u32) -> bool needs { std.Unsafe } {
+    m.side() == CLIENT_SIDE && id < SERVER_ID_START && m.lookup_flags(id) & MAP_ENTRY_ZOMBIE != 0
+}
+
+/// Replaces the ids of object arguments with the objects themselves. False sets `errno`: an object
+/// is unknown or has the wrong interface.
+pub fn Closure.lookup_objects(c: Closure, objects: ObjectMap) -> bool needs { std.Unsafe, C } {
+    let message = c.message()
+    let s = c.signature()
+    for i in 0..s.count {
+        let slot = c.arg(i)
+        if s.types[i] == .Object {
+            let id = slot.word()
+            slot.set_address(0)
+            let zombie = objects.is_zombie(id)
+            let object = Object { at: if zombie { 0 } else { objects.lookup(id) } }
+            if object.at == 0 && !zombie && id != 0 {
+                log(c"unknown object (%u), message %s(%s)\n", id.to_u64(), message.name(), message.signature())
+                set_errno(EINVAL)
+                return false
+            }
+            let wanted = message.type_at(i)
+            if object.at != 0 && wanted.at != 0 && !object.interface().equal(wanted) {
+                log(c"invalid object (%u), type (%s), message %s(%s)\n", id.to_u64(), object.interface().name(), message.name(), message.signature())
+                set_errno(EINVAL)
+                return false
+            }
+            slot.set_address(object.at)
+        }
+    }
+    true
+}
+
+/// Calls the C function that handles this message: entry `opcode` of the target's implementation,
+/// with `data`, the target and the arguments. For a new object that is its address in a client and
+/// its id in a server, as the slot holds it.
+pub fn Closure.invoke(c: Closure, target: Object, opcode: u32, data: u64) needs { Native } {
+    let implementation = target.implementation()
+    if implementation == 0 {
+        die(c"Implementation of resource %d of %s is NULL\n", target.id().to_u64(), target.interface().name())
+    }
+    let handler: u64 = load(implementation, opcode.to_u64() * 8)
+    if handler == 0 {
+        die(c"listener function for opcode %u of %s is NULL\n", opcode.to_u64(), target.interface().name())
+    }
+
+    // C ignores what a slot holds behind a 32-bit number.
+    call_handler(handler, data, target.at, load(c.arg(0).at, 0), c.count())
+    c.forget_fds()
+}
+
+/// Hands this message to a dispatcher, which finds the handler itself.
+pub fn Closure.dispatch(c: Closure, dispatcher: u64, target: Object, opcode: u32) needs { Native } {
+    let _ = Call.dispatch(dispatcher, target.implementation(), target.at, opcode, c.message(), c.arg(0).at)
+    c.forget_fds()
+}
+
+/// Moves the descriptors to the connection. False sets `errno`.
+priv fn Closure.send_fds(c: Closure, connection: Connection, s: Signature) -> bool needs { std.Unsafe, C } {
+    for i in 0..s.count {
+        if s.types[i] != .Fd { continue }
+        if !connection.put_fd(c.arg(i).int()) {
+            log(c"request could not be marshaled: can't send file descriptor\n")
+            return false
+        }
+        c.arg(i).set_int(-1)
+    }
+    true
+}
+
+/// How many bytes the message takes on the wire.
+priv fn Closure.wire_size(c: Closure, s: Signature) -> u64 needs { std.Unsafe, C } {
+    let size: u64 = 8
+    for i in 0..s.count {
+        size += match s.types[i] {
+            .Int | .Uint | .Fixed | .Object | .NewId => 4
+            .String => {
+                let text = c.arg(i).address()
+                4 + if text == 0 { 0 } else { padded_size(string_size(text)) }
+            }
+            .Array => {
+                let array = Array { at: c.arg(i).address() }
+                4 + if array.at == 0 { 0 } else { padded_size(array.size().to_u32()) }
+            }
+            .Fd | .End => 0
+        }
+    }
+    size
+}
+
+/// The bytes a C string takes, terminator included.
+priv fn string_size(s: u64) -> u32 needs { C } { (C.strlen(s) + 1).to_u32() }
+
+/// Writes the message into `room` and returns its size, or 0 when it does not fit.
+priv fn Closure.serialize(c: Closure, room: Room, s: Signature) -> u64 needs { std.Unsafe, C } {
+    let to = room
+    // The size is not known for sure before the end.
+    to.next += 8
+    for i in 0..s.count {
+        let slot = c.arg(i)
+        let fits = match s.types[i] {
+            .Int | .Uint | .Fixed | .NewId => to.put(slot.word())
+            .Object => to.put(if slot.address() == 0 { 0 } else { Object { at: slot.address() }.id() })
+            .String => {
+                let text = slot.address()
+                let size = if text == 0 { 0 } else { string_size(text) }
+                to.put(size) && to.put_bytes(text, size)
+            }
+            .Array => {
+                let array = Array { at: slot.address() }
+                let size = if array.at == 0 { 0 } else { array.size().to_u32() }
+                to.put(size) && (size == 0 || to.put_bytes(array.data(), size))
+            }
+            .Fd | .End => true
+        }
+        if !fits { return 0 }
+    }
+    let size = to.next - room.next
+    let header = room
+    let _ = header.put(c.sender_id()) && header.put(size.to_u32() << 16 | c.opcode() & 0xffff)
+    size
+}
+
+/// Writes the message to the connection and asks for a flush. False sets `errno`.
+pub fn Closure.send(c: Closure, connection: Connection) -> bool needs { std.Unsafe, C } {
+    if !c.queue(connection) { return false }
+    connection.set_want_flush(true)
+    true
+}
+
+/// Writes the message to the connection without asking for a flush. False sets `errno`.
+pub fn Closure.queue(c: Closure, connection: Connection) -> bool needs { std.Unsafe, C } {
+    let s = c.signature()
+    if s.fds != 0 && !c.send_fds(connection, s) { return false }
+
+    let .Some(room) = connection.message_room(c.wire_size(s)) else { return false }
+    let used = c.serialize(room, s)
+    if used == 0 {
+        let message = c.message()
+        log(c"serialize_closure overflow for %s (signature %s)\n", message.name(), message.signature())
+        set_errno(ERANGE)
+        return false
+    }
+    connection.commit(used)
+    true
+}
+
+/// Frees the closure and closes the descriptors it still owns. A null closure is fine.
+pub fn Closure.destroy(c: Closure) needs { std.Unsafe, C } {
+    if c.is_null() { return }
+    let s = c.signature()
+    if s.fds != 0 {
+        for i in 0..s.count {
+            if s.types[i] == .Fd && c.arg(i).int() != -1 { let _ = C.close(c.arg(i).int()) }
+        }
+    }
+    C.free(c.at)
+}

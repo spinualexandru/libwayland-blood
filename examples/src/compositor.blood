@@ -1,0 +1,282 @@
+/// A compositor without a screen. It shows one window for a second while a pointer moves to its
+/// middle, then closes the window and writes what there was to see to a file:
+///
+///     compositor PICTURE.ppm
+///
+/// It prints the name for `WAYLAND_DISPLAY`. Its time goes on when the window has drawn, so that the
+/// same window always gives the same picture.
+namespace wayland.examples.compositor
+
+/// How many pictures the window gets to draw, and how many milliseconds apart.
+priv const FRAMES: i32 = 60
+priv const FRAME_TIME: i32 = 16
+
+priv struct Problem { text: str }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("usage: compositor PICTURE.ppm")
+        return 1
+    }
+    try {
+        let picture = provide { std.Unsafe, wayland.C } {
+            provide { wayland.Call } { run()? }
+        }
+        std.sys.Fs.write(args[0], picture)?
+        0
+    } catch {
+        Problem { text } => {
+            std.sys.Stdio.eprintln("compositor: $text")
+            1
+        },
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("compositor: ${kind.message()}")
+            1
+        },
+    }
+}
+
+/// Runs until the client that had a window leaves, and returns the picture.
+priv fn run() -> Vec<u8> needs { wayland.Native, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let display = wayland.server.Display.create()
+    defer {
+        display.destroy_clients()
+        display.destroy()
+    }
+    let .Some(name) = wayland.c_text(display.add_socket_auto()) else { fail Problem { text: "no socket can be made in XDG_RUNTIME_DIR" } }
+    // The library deals with shared memory on its own.
+    let _ = display.init_shm()
+    let _ = wayland.server.Compositor.create_global(display, 4)
+    let _ = wayland.server.Seat.create_global(display, 5)
+    let _ = wayland.examples.server.XdgWmBase.create_global(display, 1)
+    std.sys.Stdio.write_out("$name\n")?
+
+    let s = Screen { display, clock: display.event_loop().add_timer() }
+    while display.next_event() is .Some(event) {
+        match event {
+            .Connected { .. } => {},
+            .Bound { resource, .. } => {
+                if resource.interface() == wayland.server.Seat.interface() {
+                    wayland.server.Seat { resource }.send_capabilities(wayland.server.SEAT_CAPABILITY_POINTER)
+                }
+            },
+            .Requested { request } => s.handle(request),
+            .Ready { .. } => s.tick(),
+            .Disconnected { client } => {
+                let had_window = s.window() is .Some(i) && s.canvases[i].surface.resource.client() == client
+                s.forget(client)
+                if had_window { break }
+            },
+        }
+    }
+    s.result ?? fail Problem { text: "the window closed too early" }
+}
+
+/// A picture, with the bytes of `SHM_FORMAT_ARGB8888`.
+priv struct Picture {
+    width: i32
+    height: i32
+    /// The bytes from one row to the next.
+    stride: i32
+    /// The format has no opacity.
+    is_opaque: bool
+    bytes: Vec<u8>
+}
+
+/// Copies what is in the client's memory. Nothing comes back if the buffer has something else.
+priv fn Picture.of(buffer: wayland.server.Resource) -> Option<Picture> needs { wayland.Native } {
+    let shared = wayland.server.ShmBuffer.get(buffer)
+    if shared.is_null() { return .None }
+    let size = shared.stride().to_u64() * shared.height().to_u64()
+    let bytes = Vec.zeroed_u8(size)
+    // The client may shrink the file under it.
+    shared.begin_access()
+    let _ = wayland.C.copy_out(mut bytes, shared.data(), size)
+    shared.end_access()
+    let is_opaque = shared.format() == wayland.server.SHM_FORMAT_XRGB8888
+    .Some(Picture { width: shared.width(), height: shared.height(), stride: shared.stride(), is_opaque, bytes })
+}
+
+/// Opacity, red, green and blue, from the high byte to the low one. There is nothing outside of the
+/// picture.
+priv fn Picture.pixel(p: Picture, x: i32, y: i32) -> u32 {
+    if x < 0 || y < 0 || x >= p.width || y >= p.height { return 0 }
+    let pixel = std.bytes.load_u32_le(p.bytes, (y * p.stride + x * 4).to_u64())
+    if p.is_opaque { pixel | 0xff00_0000 } else { pixel }
+}
+
+/// A surface, and what its client last committed for it.
+priv struct Canvas {
+    surface: wayland.server.Surface
+    picture: Option<Picture> = .None
+    /// The two objects that make it a window.
+    shell: Option<wayland.examples.server.XdgSurface> = .None
+    toplevel: Option<wayland.examples.server.XdgToplevel> = .None
+    is_configured: bool = false
+    /// What the next commit puts on it. This is an id, as the client may destroy the buffer first.
+    attached: u32 = 0
+    /// To answer after the next commit.
+    callbacks: Vec<wayland.server.Callback> = []
+}
+
+priv struct Screen {
+    display: wayland.server.Display
+    /// Is ready when it is time for a new picture.
+    clock: wayland.server.EventSource
+    frame: i32 = 0
+    canvases: Vec<Canvas> = []
+    callbacks: Vec<wayland.server.Callback> = []
+    pointers: Vec<wayland.server.Pointer> = []
+    /// Where the pointer is.
+    x: i32 = 0
+    y: i32 = 0
+    /// What the client shows there, and which of its pixels is at that place.
+    cursor: Option<wayland.server.Surface> = .None
+    hotspot_x: i32 = 0
+    hotspot_y: i32 = 0
+    result: Option<Vec<u8>> = .None
+}
+
+/// The index of the surface that is a window.
+priv fn Screen.window(s: Screen) -> Option<u64> { s.canvases.find_index { c => c.toplevel.is_some() } }
+priv fn Screen.canvas(s: Screen, surface: wayland.server.Surface) -> Option<u64> { s.canvases.find_index { c => c.surface == surface } }
+
+/// Forgets what a client had.
+priv fn Screen.forget(mut s: Screen, client: wayland.server.Client) needs { std.Unsafe } {
+    s.canvases.retain { c => c.surface.resource.client() != client }
+    s.callbacks.retain { c => c.resource.client() != client }
+    s.pointers.retain { p => p.resource.client() != client }
+    if s.cursor is .Some(surface) && s.canvas(surface).is_none() { s.cursor = .None }
+}
+
+priv fn Screen.handle(mut s: Screen, request: wayland.server.Request) needs { wayland.Native } {
+    if wayland.server.CompositorRequest.of(request) is .Some(.CreateSurface { id }) {
+        s.canvases.push(Canvas { surface: id })
+    } else if wayland.server.SurfaceRequest.of(request) is .Some(r) {
+        let surface = wayland.server.Surface { resource: request.resource }
+        if s.canvas(surface) is .Some(i) { s.handle_surface(i, r) }
+    } else if wayland.examples.server.XdgWmBaseRequest.of(request) is .Some(.GetXdgSurface { id, surface }) {
+        if s.canvas(surface) is .Some(i) { s.canvases[i].shell = .Some(id) }
+    } else if wayland.examples.server.XdgSurfaceRequest.of(request) is .Some(.GetToplevel { id }) {
+        let shell = wayland.examples.server.XdgSurface { resource: request.resource }
+        if s.canvases.find_index({ c => c.shell is .Some(x) && x == shell }) is .Some(i) { s.canvases[i].toplevel = .Some(id) }
+    } else if wayland.examples.server.XdgToplevelRequest.of(request) is .Some(.Destroy) {
+        let toplevel = wayland.examples.server.XdgToplevel { resource: request.resource }
+        for c in mut s.canvases {
+            if c.toplevel is .Some(x) && x == toplevel { c.toplevel = .None }
+        }
+        request.resource.destroy()
+    } else if wayland.server.SeatRequest.of(request) is .Some(.GetPointer { id }) {
+        s.pointers.push(id)
+    } else if wayland.server.PointerRequest.of(request) is .Some(r) {
+        match r {
+            .SetCursor { surface, hotspot_x, hotspot_y, .. } => {
+                s.cursor = surface
+                s.hotspot_x = hotspot_x
+                s.hotspot_y = hotspot_y
+            },
+            .Release => {
+                s.pointers.retain { p => p.resource != request.resource }
+                request.resource.destroy()
+            },
+        }
+    } else if is_end(request) {
+        request.resource.destroy()
+    } else {
+        request.close_fds()
+    }
+}
+
+/// Whether a client is done with an object that needs no more than to be destroyed.
+priv fn is_end(r: wayland.server.Request) -> bool {
+    wayland.server.RegionRequest.of(r) is .Some(.Destroy)
+        || wayland.server.SeatRequest.of(r) is .Some(.Release)
+        || wayland.server.KeyboardRequest.of(r) is .Some(.Release)
+        || wayland.server.TouchRequest.of(r) is .Some(.Release)
+        || wayland.examples.server.XdgWmBaseRequest.of(r) is .Some(.Destroy)
+        || wayland.examples.server.XdgSurfaceRequest.of(r) is .Some(.Destroy)
+        || wayland.examples.server.XdgPositionerRequest.of(r) is .Some(.Destroy)
+        || wayland.examples.server.XdgPopupRequest.of(r) is .Some(.Destroy)
+}
+
+priv fn Screen.handle_surface(mut s: Screen, i: u64, request: wayland.server.SurfaceRequest) needs { wayland.Native } {
+    match request {
+        .Attach { buffer, .. } => { s.canvases[i].attached = if buffer is .Some(b) { b.resource.id() } else { 0 } },
+        .Frame { callback } => s.canvases[i].callbacks.push(callback),
+        .Commit => s.commit(i),
+        .Destroy => {
+            let surface = s.canvases[i].surface
+            s.canvases.retain { c => c.surface != surface }
+            if s.cursor is .Some(x) && x == surface { s.cursor = .None }
+            surface.resource.destroy()
+        },
+        _ => {},
+    }
+}
+
+priv fn Screen.commit(mut s: Screen, i: u64) needs { wayland.Native } {
+    let surface = s.canvases[i].surface
+    let attached = s.canvases[i].attached
+    if attached != 0 {
+        let buffer = surface.resource.client().object(attached)
+        s.canvases[i].picture = Picture.of(buffer)
+        if s.canvases[i].picture.is_some() { wayland.server.Buffer { resource: buffer }.send_release() }
+        s.canvases[i].attached = 0
+    }
+    for c in std.mem.take(mut s.canvases[i].callbacks) { s.callbacks.push(c) }
+
+    if s.canvases[i].toplevel is .Some(toplevel) && s.canvases[i].shell is .Some(shell) {
+        if s.canvases[i].picture.is_some() {
+            let _ = s.clock.timer_update(FRAME_TIME)
+        } else if !s.canvases[i].is_configured {
+            // The window may choose its size.
+            toplevel.send_configure(0, 0, [])
+            shell.send_configure(s.display.next_serial())
+            s.canvases[i].is_configured = true
+        }
+    }
+}
+
+/// Moves the pointer and has the window draw again, or closes it after the last picture.
+priv fn Screen.tick(mut s: Screen) needs { wayland.Native } {
+    let .Some(i) = s.window() else { return }
+    let .Some(toplevel) = s.canvases[i].toplevel else { return }
+    let .Some(window) = s.canvases[i].picture.clone() else { return }
+    if s.frame == FRAMES {
+        s.result = .Some(s.render(window))
+        toplevel.send_close()
+        return
+    }
+    s.frame += 1
+    let time = (s.frame * FRAME_TIME).to_u32()
+    s.x = window.width * s.frame / (2 * FRAMES)
+    s.y = window.height * s.frame / (2 * FRAMES)
+    let x = wayland.Fixed.from_i32(s.x)
+    let y = wayland.Fixed.from_i32(s.y)
+    for p in s.pointers {
+        if s.frame == 1 { p.send_enter(s.display.next_serial(), s.canvases[i].surface, x, y) } else { p.send_motion(time, x, y) }
+        if p.resource.version() >= 5 { p.send_frame() }
+    }
+    for c in std.mem.take(mut s.callbacks) {
+        c.send_done(time)
+        c.resource.destroy()
+    }
+}
+
+/// The window with the pointer over it, as a PPM file.
+priv fn Screen.render(s: Screen, window: Picture) -> Vec<u8> {
+    let cursor: Option<Picture> = .None
+    if s.cursor is .Some(surface) && s.canvas(surface) is .Some(i) { cursor = s.canvases[i].picture.clone() }
+    let file = std.bytes.of_str("P6\n${window.width} ${window.height}\n255\n")
+    for y in 0..window.height {
+        for x in 0..window.width {
+            let below = window.pixel(x, y)
+            let above: u32 = if cursor is .Some(c) { c.pixel(x - s.x + s.hotspot_x, y - s.y + s.hotspot_y) } else { 0 }
+            // The colors are multiplied with the opacity already.
+            let rest = 255 - (above >> 24)
+            for shift in [16u32, 8, 0] { file.push(((above >> shift & 255) + (below >> shift & 255) * rest / 255).to_u8()) }
+        }
+    }
+    file
+}

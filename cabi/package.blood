@@ -1,0 +1,11 @@
+/// The C ABI of libwayland over the `wayland` package: every function the C headers declare, and the
+/// internal ones upstream's unit tests call. The Makefile links it into the shared libraries.
+Package {
+    name: "wayland.cabi"
+    src: "src"
+    deps: [Dep { name: "wayland", source: .Path { path: ".." }, allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["wl_*"]
+        common: Link { c_sources: ["native/varargs.c", "native/client-varargs.c", "native/server-varargs.c"], include_dirs: ["include"] }
+    }
+}

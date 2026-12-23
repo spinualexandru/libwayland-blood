@@ -1,0 +1,56 @@
+// Port of the parts of libwayland's src/timespec-util.h that the libraries use.
+namespace wayland
+
+/// `struct timespec`.
+@repr(C)
+@derive(Copy, Eq, Ord)
+pub struct Timespec {
+    pub sec: i64
+    /// From 0 to 999999999.
+    pub nsec: i64
+}
+
+pub const CLOCK_REALTIME: i32 = 0
+pub const CLOCK_MONOTONIC: i32 = 1
+
+priv const NSEC_PER_MSEC: i64 = 1_000_000
+priv const NSEC_PER_SEC: i64 = 1_000_000_000
+
+pub fn Timespec.now(clock: i32) -> Timespec needs { C } {
+    let now = Timespec { sec: 0, nsec: 0 }
+    let _ = C.clock_gettime(clock, mut now)
+    now
+}
+
+/// The moment `ms` milliseconds later. `ms` must not be negative.
+pub fn Timespec.add_ms(t: Timespec, ms: i64) -> Timespec {
+    let nsec = t.nsec + ms % 1000 * NSEC_PER_MSEC
+    Timespec { sec: t.sec + ms / 1000 + nsec / NSEC_PER_SEC, nsec: nsec % NSEC_PER_SEC }
+}
+
+/// The moment `d` later. A time beyond the range of the clock wraps around.
+@overflow(wrap)
+pub fn Timespec.add(t: Timespec, d: Timespec) -> Timespec {
+    let nsec = t.nsec + d.nsec
+    if nsec < NSEC_PER_SEC { return Timespec { sec: t.sec + d.sec, nsec } }
+    Timespec { sec: t.sec + d.sec + 1, nsec: nsec - NSEC_PER_SEC }
+}
+
+/// The time from `earlier` to `t`, or zero when `earlier` is the later one.
+@overflow(wrap)
+pub fn Timespec.sub_saturating(t: Timespec, earlier: Timespec) -> Timespec {
+    let left = Timespec { sec: t.sec - earlier.sec, nsec: t.nsec - earlier.nsec }
+    if left.nsec < 0 { left = Timespec { sec: left.sec - 1, nsec: left.nsec + NSEC_PER_SEC } }
+    if left.sec < 0 { Timespec { sec: 0, nsec: 0 } } else { left }
+}
+
+/// The whole milliseconds from `earlier` to `t`, rounded down.
+pub fn Timespec.ms_since(t: Timespec, earlier: Timespec) -> i64 {
+    let sec = t.sec - earlier.sec
+    let nsec = t.nsec - earlier.nsec
+    if nsec < 0 {
+        sec -= 1
+        nsec += NSEC_PER_SEC
+    }
+    sec * 1000 + nsec / NSEC_PER_MSEC
+}

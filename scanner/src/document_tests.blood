@@ -1,0 +1,108 @@
+/// The expected messages and positions are what expat reports for the same files.
+namespace wayland.scanner
+
+priv fn complaint_about(file: [u8]) -> str {
+    match Document.read(file).problem {
+        .Some(problem) => problem.describe("f"),
+        .None => "fine",
+    }
+}
+
+/// The document's events on one line, each element with the line it starts on.
+priv fn outline(file: [u8]) -> str {
+    let out = ""
+    for event in Document.read(file).events {
+        match event {
+            .Open(e) => {
+                out.push("<${e.name}:${e.line}")
+                for a in e.attributes { out.push(" ${a.name}=${a.value}") }
+                out.push(">")
+            },
+            .Text(text) => out.push(text),
+            .Close(name) => out.push("</$name>"),
+        }
+    }
+    out
+}
+
+test "a document is its elements and the text between them" {
+    let file = "<?xml version='1.0'?>\n<!DOCTYPE a>\n<a x='1' y=\"it's\">one<b/>\n<!-- two --><c>three</c></a>\n"
+    assert complaint_about(file) == "fine"
+    assert outline(file) == "<a:3 x=1 y=it's>one<b:3></b>\n<c:4>three</c></a>"
+}
+
+test "references and CDATA are resolved" {
+    assert outline("<a x='&lt;&#65;&#x42;'>&amp;&quot;<![CDATA[<b>&amp;]]></a>") == "<a:1 x=<AB>&\"<b>&amp;</a>"
+}
+
+test "every kind of line end is one line" {
+    assert outline("<a>\r\n<b/>\r<c/>\n<d/></a>") == "<a:1>\n<b:2></b>\n<c:3></c>\n<d:4></d></a>"
+}
+
+test "files can have other encodings" {
+    assert outline(b"\xEF\xBB\xBF<a x='\xC3\xA9'/>") == "<a:1 x=é></a>"
+    assert outline(b"<?xml version='1.0' encoding='iso-8859-1'?><a x='\xE9'/>") == "<a:1 x=é></a>"
+    assert outline(b"\xFE\xFF\0<\0a\0/\0>") == "<a:1></a>"
+    assert outline(b"\xFF\xFE<\0a\0/\0>\0") == "<a:1></a>"
+    assert complaint_about("<?xml version='1.0' encoding='foo'?><a/>") == "Error parsing XML at line 1 col 30: unknown encoding"
+}
+
+test "damaged files fail where expat says they do" {
+    for (file, position, reason) in [
+        ("", "1 col 0", "no element found")
+        ("  \n", "2 col 0", "no element found")
+        ("text", "1 col 0", "syntax error")
+        ("<a", "1 col 0", "unclosed token")
+        ("<a>", "1 col 3", "no element found")
+        ("<a>\n  <b>\n </c>\n</a>", "3 col 3", "mismatched tag")
+        ("<a></a><b/>", "1 col 7", "junk after document element")
+        ("<a></a>text", "1 col 7", "junk after document element")
+        ("<a x='1' x='2'/>", "1 col 9", "duplicate attribute")
+        ("<a x=1/>", "1 col 5", BAD_TOKEN)
+        ("<a x='1'y='2'/>", "1 col 8", BAD_TOKEN)
+        ("<a x/>", "1 col 4", BAD_TOKEN)
+        ("<a x='<'/>", "1 col 6", BAD_TOKEN)
+        ("<a>]]></a>", "1 col 5", BAD_TOKEN)
+        ("<a>\x01</a>", "1 col 3", BAD_TOKEN)
+        ("<a><!-- b -- c --></a>", "1 col 12", BAD_TOKEN)
+        ("<a><!-- b </a>", "1 col 3", "unclosed token")
+        ("<a><![CDATA[ b </a>", "1 col 19", "unclosed CDATA section")
+        ("<1/>", "1 col 1", BAD_TOKEN)
+        ("< a/>", "1 col 1", BAD_TOKEN)
+        ("<a/ >", "1 col 3", BAD_TOKEN)
+        ("\n<?xml version='1.0'?><a/>", "2 col 0", "XML or text declaration not at start of entity")
+        ("<?xml encoding='UTF-8'?><a/>", "1 col 6", "XML declaration not well-formed")
+        ("<!DOCTYPE a><!DOCTYPE a><a/>", "1 col 12", "syntax error")
+    ] {
+        assert complaint_about(file) == "Error parsing XML at line $position: $reason"
+    }
+}
+
+test "bad references fail where expat says they do" {
+    for (file, position, reason) in [
+        ("<a>&</a>", "1 col 4", BAD_TOKEN)
+        ("<a>&amp</a>", "1 col 7", BAD_TOKEN)
+        ("<a>&1;</a>", "1 col 4", BAD_TOKEN)
+        ("<a>&#;</a>", "1 col 5", BAD_TOKEN)
+        ("<a>&#x;</a>", "1 col 6", BAD_TOKEN)
+        ("<a>&#6f;</a>", "1 col 6", BAD_TOKEN)
+        ("<a>one &foo", "1 col 7", "unclosed token")
+        ("<a>one &foo; & two</a>", "1 col 7", "undefined entity")
+        ("<a>&#0;</a>", "1 col 3", "reference to invalid character number")
+        ("<a>&#xD800;</a>", "1 col 3", "reference to invalid character number")
+        ("<a>&#xFFFE;</a>", "1 col 3", "reference to invalid character number")
+        ("<a>&#x110000;</a>", "1 col 3", "reference to invalid character number")
+        ("<a>&#99999999999999999999;</a>", "1 col 3", "reference to invalid character number")
+        ("<a x='1' y='&#0;'/>", "1 col 12", "reference to invalid character number")
+        ("<a x='1' y='&foo;'/>", "1 col 0", "undefined entity")
+        ("<a x='&foo;' y='<'/>", "1 col 16", BAD_TOKEN)
+        ("<a x='&foo bar;'", "1 col 10", BAD_TOKEN)
+        ("<a x='&foo;'", "1 col 0", "unclosed token")
+    ] {
+        assert complaint_about(file) == "Error parsing XML at line $position: $reason"
+    }
+}
+
+test "the events before a problem are kept" {
+    assert outline("<a><b/>&</a>") == "<a:1><b:1></b>"
+}

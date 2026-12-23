@@ -1,0 +1,71 @@
+// Port of the wl_array half of libwayland's src/wayland-util.c.
+namespace wayland
+
+/// `struct wl_array`: a growable C buffer. `size` bytes are in use out of `alloc`.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Array { pub at: u64 }
+
+pub const ARRAY_SIZE: u64 = 24
+
+/// What `data` holds after [[Array.release]]: an address nothing maps, so a late use faults.
+priv const ARRAY_POISON: u64 = 4
+
+@inline(always) pub fn Array.size(a: Array) -> u64 needs { std.Unsafe } { load(a.at, 0) }
+@inline(always) pub fn Array.set_size(a: Array, size: u64) needs { std.Unsafe } { store(a.at, 0, size) }
+@inline(always) pub fn Array.alloc(a: Array) -> u64 needs { std.Unsafe } { load(a.at, 8) }
+@inline(always) pub fn Array.set_alloc(a: Array, alloc: u64) needs { std.Unsafe } { store(a.at, 8, alloc) }
+@inline(always) pub fn Array.data(a: Array) -> u64 needs { std.Unsafe } { load(a.at, 16) }
+@inline(always) pub fn Array.set_data(a: Array, data: u64) needs { std.Unsafe } { store(a.at, 16, data) }
+
+/// Makes `a` empty without any storage.
+pub fn Array.init(a: Array) needs { std.Unsafe } {
+    a.set_size(0)
+    a.set_alloc(0)
+    a.set_data(0)
+}
+
+/// Frees the storage. Initialize `a` again before using it.
+pub fn Array.release(a: Array) needs { std.Unsafe, C } {
+    C.free(a.data())
+    a.set_data(ARRAY_POISON)
+}
+
+/// Appends `size` uninitialized bytes and returns their address, or 0 when memory runs out.
+/// Growing can move the storage, which leaves older addresses into it dangling.
+pub fn Array.add(a: Array, size: u64) -> u64 needs { std.Unsafe, C } {
+    let used = a.size()
+    let had = a.alloc()
+    let alloc: u64 = if had > 0 { had } else { 16 }
+    while alloc < used + size { alloc *= 2 }
+
+    if had < alloc {
+        if had == 0 && a.data() != 0 { die(c"data is non-NULL with zero alloc") }
+        let data = if had > 0 { C.realloc(a.data(), alloc) } else { C.malloc(alloc) }
+        if data == 0 { return 0 }
+        a.set_data(data)
+        a.set_alloc(alloc)
+    }
+
+    a.set_size(used + size)
+    a.data() + used
+}
+
+/// Makes `a` hold a copy of `source`'s bytes. False means memory ran out.
+pub fn Array.copy_from(a: Array, source: Array) -> bool needs { std.Unsafe, C } {
+    let size = source.size()
+    if a.size() < size {
+        if a.add(size - a.size()) == 0 { return false }
+    } else {
+        a.set_size(size)
+    }
+    if size > 0 { let _ = C.memcpy(a.data(), source.data(), size) }
+    true
+}
+
+/// A copy of what is in the array.
+pub fn Array.bytes(a: Array) -> Vec<u8> needs { std.Unsafe, C } {
+    let bytes = Vec.zeroed_u8(a.size())
+    if a.size() > 0 { let _ = C.copy_out(mut bytes, a.data(), a.size()) }
+    bytes
+}

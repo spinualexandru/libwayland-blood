@@ -1,0 +1,23 @@
+// Port of the wl_fixed_t helpers in libwayland's src/wayland-util.h.
+namespace wayland
+
+/// `wl_fixed_t`: a signed fixed-point number with 23 integer bits and 8 fraction bits.
+@derive(Copy, Eq, Ord)
+@repr(transparent)
+pub struct Fixed { pub raw: i32 }
+
+@inline(always) pub fn Fixed.to_f64(f: Fixed) -> f64 { f.raw.to_f64() / 256.0 }
+
+/// The nearest fixed-point number, with halves rounded away from zero.
+pub fn Fixed.from_f64(d: f64) -> Fixed {
+    let scaled = d * 256.0
+    let whole = scaled.to_i64()
+    let rest = scaled - whole.to_f64()
+    let step: i64 = if rest >= 0.5 { 1 } else if rest <= -0.5 { -1 } else { 0 }
+    Fixed { raw: (whole + step).to_i32() }
+}
+
+/// The integer part, rounded toward zero.
+@inline(always) pub fn Fixed.to_i32(f: Fixed) -> i32 { f.raw / 256 }
+
+@inline(always) pub fn Fixed.from_i32(i: i32) -> Fixed { Fixed { raw: i * 256 } }

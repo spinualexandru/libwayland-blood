@@ -1,0 +1,107 @@
+// What `next_event` reports apart from requests, and the parts of a server that go with it.
+namespace wayland.server
+
+/// Two connected sockets.
+priv fn socket_pair() -> (i32, i32) needs { std.Unsafe, wayland.C } {
+    let fds = wayland.C.malloc(8)
+    defer wayland.C.free(fds)
+    assert wayland.socketpair_cloexec(1, 1, 0, fds) == 0
+    (wayland.load(fds, 0), wayland.load(fds, 4))
+}
+
+test "a descriptor is ready until its data is read" {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            let d = Display.create()
+            let (ours, theirs) = socket_pair()
+            let source = d.event_loop().add_fd(ours, EVENT_READABLE)
+            assert d.next_event(0) is .None
+            assert wayland.C.write(theirs, [1u64], 8) == 8
+            for _ in 0..2 { assert d.next_event(-1) is .Some(.Ready { source: s, mask }) && s == source && mask == EVENT_READABLE }
+            let data: [u8; 8] = [0; 8]
+            assert wayland.C.read(ours, mut data, 8) == 8
+            assert d.next_event(0) is .None
+
+            assert source.fd_update(EVENT_READABLE | EVENT_WRITABLE) == 0
+            assert d.next_event(-1) is .Some(.Ready { mask, .. }) && mask == EVENT_WRITABLE
+            assert wayland.C.close(theirs) == 0
+            assert d.next_event(-1) is .Some(.Ready { mask, .. }) && mask & EVENT_HANGUP != 0
+            // A removed source has nothing more to say, even if it was ready already.
+            source.remove()
+            assert d.next_event(0) is .None
+            assert wayland.C.close(ours) == 0
+            d.destroy()
+        }
+    }
+}
+
+test "timers and signals report themselves" {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            let d = Display.create()
+            let late = d.event_loop().add_timer()
+            let soon = d.event_loop().add_timer()
+            assert late.timer_update(60_000) && soon.timer_update(5)
+            let start = wayland.Timespec.now(wayland.CLOCK_MONOTONIC)
+            assert d.next_event(-1) is .Some(.Ready { source, mask }) && source == soon && mask == 0
+            assert wayland.Timespec.now(wayland.CLOCK_MONOTONIC).ms_since(start) >= 4
+            // Each only once, until it is set again.
+            assert d.next_event(20) is .None
+            assert wayland.Timespec.now(wayland.CLOCK_MONOTONIC).ms_since(start) >= 23
+
+            // `SIGUSR2`.
+            let signal = d.event_loop().add_signal(12)
+            assert wayland.C.raise(12) == 0
+            assert d.next_event(-1) is .Some(.Ready { source, .. }) && source == signal
+            assert d.next_event(0) is .None
+            d.destroy()
+        }
+    }
+}
+
+test "terminating ends a wait" {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            let d = Display.create()
+            d.terminate()
+            assert d.next_event(-1) is .None
+            // Only once.
+            let timer = d.event_loop().add_timer()
+            assert timer.timer_update(1)
+            assert d.next_event(-1) is .Some(.Ready { source, .. }) && source == timer
+            d.destroy()
+        }
+    }
+}
+
+test "clients come in through a socket" {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            let d = Display.create()
+            // An abstract address needs no file.
+            let name = "\0wayland-blood-${wayland.C.gettid()}"
+            let len = 2 + name.len()
+            let address = wayland.zalloc(len)
+            wayland.store<u16>(address, 0, 1)
+            let _ = wayland.C.copy_in(address + 2, name, name.len())
+            let fd = wayland.socket_cloexec(1, 1, 0)
+            assert wayland.C.bind(fd, address, len.to_u32()) == 0 && wayland.C.listen(fd, 1) == 0
+            assert d.add_socket_fd(fd)
+            assert d.next_event(0) is .None
+
+            let bytes: Vec<u8> = Vec.zeroed_u8(len)
+            let _ = wayland.C.copy_out(mut bytes, address, len)
+            wayland.C.free(address)
+            let its_fd = wayland.socket_cloexec(1, 1, 0)
+            assert wayland.C.connect(its_fd, bytes, len.to_u32()) == 0
+            let display = wayland.client.Display.connect_to_fd(its_fd)
+            let .Some(.Connected { client }) = d.next_event(-1) else { fail std.NotFound {} }
+            assert client.credentials().pid > 0
+
+            assert d.remove_socket_fd(fd) && !d.remove_socket_fd(fd)
+            display.disconnect()
+            assert d.next_event(-1) is .Some(.Disconnected { client: c }) && c == client
+            d.destroy()
+        }
+    }
+}

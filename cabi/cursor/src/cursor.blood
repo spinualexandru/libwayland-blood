@@ -1,0 +1,72 @@
+// The C entry points of wayland-cursor.h.
+namespace wayland.cabi.cursor
+
+/// The `libwayland-client` that the program loaded.
+priv shareable extern service ClientLibrary {
+    fn version(p: wayland.client.Proxy) -> u32 = "wl_proxy_get_version";
+    fn marshal(p: wayland.client.Proxy, opcode: u32, interface: wayland.Interface, version: u32, flags: u32, @ptr mut args: [u64]) -> wayland.client.Proxy = "wl_proxy_marshal_array_flags";
+    /// The icon directory from the build, which `native/icon-dir.c` defines.
+    @c_symbol("wl_cursor_icon_dir") fn icon_dir_at() -> std.ffi.MutPtr<u8>;
+}
+
+/// The most arguments a request of the cursor library has.
+priv const MAX_ARGS: u64 = 6
+
+priv layer Requests.Linked: wayland.cursor.Requests needs { ClientLibrary } {
+    fn send(p: wayland.client.Proxy, opcode: u32, args: [u64]) { let _ = marshal(p, opcode, args, wayland.NO_INTERFACE, 0) }
+    fn create(p: wayland.client.Proxy, opcode: u32, args: [u64], interface: wayland.Interface) -> wayland.client.Proxy {
+        marshal(p, opcode, args, interface, 0)
+    }
+    fn destroy(p: wayland.client.Proxy, opcode: u32) { let _ = marshal(p, opcode, [], wayland.NO_INTERFACE, wayland.client.MARSHAL_DESTROY) }
+}
+
+/// Sends a request through the loaded library, which writes a new object into its slot of `args`.
+priv fn marshal(p: wayland.client.Proxy, opcode: u32, args: [u64], interface: wayland.Interface, flags: u32) -> wayland.client.Proxy needs { ClientLibrary } {
+    let slots: [u64; 6] = [0; 6]
+    for i in 0..std.num.min(args.len(), MAX_ARGS) { slots[i] = args[i] }
+    ClientLibrary.marshal(p, opcode, interface, ClientLibrary.version(p), flags, mut slots)
+}
+
+@export("wl_cursor_theme_load")
+pub fn wl_cursor_theme_load(name: u64, size: i32, shm: wayland.client.Proxy) -> wayland.cursor.Theme {
+    provide { std.Unsafe, wayland.C, ClientLibrary, std.sys.SystemEnv, std.sys.SystemFs } {
+        provide { Requests.Linked } {
+            let icon_dir = wayland.c_bytes(ClientLibrary.icon_dir_at().raw()).into_str_lossy()
+            let theme = if name == 0 { "default" } else { wayland.c_bytes(name).into_str_lossy() }
+            wayland.cursor.Theme.load(theme, size, wayland.client.Shm { proxy: shm }, icon_dir)
+        }
+    }
+}
+
+@export("wl_cursor_theme_destroy")
+pub fn wl_cursor_theme_destroy(theme: wayland.cursor.Theme) {
+    provide { std.Unsafe, wayland.C, ClientLibrary } {
+        provide { Requests.Linked } { theme.destroy() }
+    }
+}
+
+@export("wl_cursor_theme_get_cursor")
+pub fn wl_cursor_theme_get_cursor(theme: wayland.cursor.Theme, name: u64) -> wayland.cursor.Cursor {
+    provide { std.Unsafe, wayland.C } { theme.cursor(wayland.c_bytes(name).into_str_lossy()) }
+}
+
+@export("wl_cursor_image_get_buffer")
+pub fn wl_cursor_image_get_buffer(image: wayland.cursor.Image) -> wayland.client.Proxy {
+    provide { std.Unsafe, wayland.C, ClientLibrary } {
+        provide { Requests.Linked } { image.buffer().proxy }
+    }
+}
+
+@export("wl_cursor_frame")
+pub fn wl_cursor_frame(cursor: wayland.cursor.Cursor, time: u32) -> i32 {
+    provide { std.Unsafe } { cursor.frame(time).to_i32() }
+}
+
+@export("wl_cursor_frame_and_duration")
+pub fn wl_cursor_frame_and_duration(cursor: wayland.cursor.Cursor, time: u32, duration: u64) -> i32 {
+    provide { std.Unsafe } {
+        let shown = cursor.frame_and_duration(time)
+        if duration != 0 { wayland.store(duration, 0, shown.1) }
+        shown.0.to_i32()
+    }
+}

@@ -1,0 +1,106 @@
+// Message arguments as Blood values. Upstream has nothing like this: in C, the scanner's headers
+// declare a function for every request and a callback for every event.
+namespace wayland
+
+/// One argument of a request or an event.
+pub enum Value {
+    Int { value: i32 }
+    Uint { value: u32 }
+    Fixed { value: Fixed }
+    /// A string, or nothing where the protocol allows that.
+    Text { text: Option<str> }
+    /// The address of a proxy or a resource, or 0 for none.
+    Object { at: u64 }
+    /// The address of a new proxy or resource. A client sends 0, and the library makes the object.
+    NewId { at: u64 }
+    Array { bytes: Vec<u8> }
+    /// A file descriptor. A sender keeps its own. A receiver has to close what it gets.
+    Fd { fd: i32 }
+}
+
+/// What is in the value. These functions trap on a value of another kind.
+pub fn Value.int(v: Value) -> i32 requires v is .Int { if v is .Int(n) { n } else { 0 } }
+pub fn Value.uint(v: Value) -> u32 requires v is .Uint { if v is .Uint(n) { n } else { 0 } }
+pub fn Value.fixed(v: Value) -> Fixed requires v is .Fixed { if v is .Fixed(f) { f } else { Fixed { raw: 0 } } }
+pub fn Value.text(v: Value) -> Option<str> requires v is .Text { if v is .Text(text) { text.clone() } else { .None } }
+pub fn Value.bytes(v: Value) -> Vec<u8> requires v is .Array { if v is .Array(bytes) { bytes.clone() } else { [] } }
+pub fn Value.fd(v: Value) -> i32 requires v is .Fd { if v is .Fd(fd) { fd } else { -1 } }
+/// The address in an `Object` or a `NewId`.
+pub fn Value.address(v: Value) -> u64 requires v is .Object | .NewId { match v { .Object(at) | .NewId(at) => at, _ => 0 } }
+
+/// The arguments of a message that has arrived, copied out of it. From here on its descriptors are
+/// the caller's to close.
+pub fn Closure.values(c: Closure) -> Vec<Value> needs { std.Unsafe, C } {
+    let values: Vec<Value> = []
+    let s = c.signature()
+    for i in 0..s.count {
+        let slot = c.arg(i)
+        values.push(match s.types[i] {
+            .Int => .Int(slot.int()),
+            .Uint => .Uint(slot.word()),
+            .Fixed => .Fixed(Fixed { raw: slot.int() }),
+            .String => .Text(c_text(slot.address())),
+            .Object | .End => .Object(slot.address()),
+            .NewId => .NewId(slot.address()),
+            .Array => .Array(Array { at: slot.address() }.bytes()),
+            .Fd => .Fd(slot.int()),
+        })
+    }
+    c.forget_fds()
+    values
+}
+
+/// Closes the descriptors among the values.
+pub fn close_fds(values: [Value]) needs { C } {
+    for value in values {
+        if value is .Fd(fd) { let _ = C.close(fd) }
+    }
+}
+
+/// Calls `send` with a word for each value, as [[Argument]] slots hold them. Texts and arrays are in
+/// C memory until it returns.
+pub fn with_words<R>(values: [Value], send: |[u64]| -> R) -> R needs { std.Unsafe, C } requires values.len() <= MAX_ARGS {
+    let words: [u64; 20] = [0; 20]
+    for i in 0..values.len() {
+        words[i] = match values[i] {
+            .Int(n) => n.to_u64(),
+            .Uint(n) => n.to_u64(),
+            .Fixed(f) => f.raw.to_u64(),
+            .Text(.Some(text)) => c_string(text),
+            .Text(.None) => 0,
+            .Object(at) | .NewId(at) => at,
+            .Array(bytes) => c_array(bytes),
+            .Fd(fd) => fd.to_u64(),
+        }
+    }
+    let result = send(words[..values.len()])
+    for i in 0..values.len() {
+        if values[i] is .Text | .Array { C.free(words[i]) }
+    }
+    result
+}
+
+/// A NUL-terminated copy of `text` in C memory, which the caller has to free.
+pub fn c_string(text: str) -> u64 needs { C } {
+    let at = zalloc(text.len() + 1)
+    if at == 0 { die(c"out of memory\n") }
+    let _ = C.copy_in(at, text, text.len())
+    at
+}
+
+/// The NUL-terminated string at `s`, or nothing if that is null.
+pub fn c_text(s: u64) -> Option<str> needs { C } {
+    if s == 0 { .None } else { .Some(c_bytes(s).into_str_lossy()) }
+}
+
+/// A `struct wl_array` with these bytes behind it, in one piece of C memory that the caller has to
+/// free.
+priv fn c_array(bytes: [u8]) -> u64 needs { std.Unsafe, C } {
+    let a = Array { at: zalloc(ARRAY_SIZE + bytes.len()) }
+    if a.at == 0 { die(c"out of memory\n") }
+    a.set_size(bytes.len())
+    a.set_alloc(bytes.len())
+    a.set_data(a.at + ARRAY_SIZE)
+    let _ = C.copy_in(a.data(), bytes, bytes.len())
+    a.at
+}

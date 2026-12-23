@@ -1,0 +1,58 @@
+/// Lays out the texts of a protocol as C comments.
+namespace wayland.scanner
+
+/// Adds each line of `text` to a comment that is open. Indentation goes, line breaks stay.
+priv fn push_comment(mut out: str, text: str) {
+    let _ = push_comment_lines(mut out, text, " *")
+}
+
+/// Adds `text` as a comment of its own.
+priv fn push_own_comment(mut out: str, text: str) {
+    if push_comment_lines(mut out, text, "/*") { out.push(" */\n\n") }
+}
+
+/// Adds the lines of `text`, the first behind `opening`. Tells whether there were any.
+priv fn push_comment_lines(mut out: str, text: str, opening: str) -> bool {
+    let lines = text.split("\n")
+    let any = false
+    for i in 0..lines.len() {
+        let line = lines[i][lines[i].skip_bytes(0, { c => c == ' ' || c == '\t' })..]
+        if line.is_empty() && i + 1 == lines.len() { break }
+        out.push(if any { " *" } else { opening })
+        if !line.is_empty() { out.push(" $line") }
+        out.push("\n")
+        any = true
+    }
+    any
+}
+
+/// How long lines of refilled text can get.
+priv const WIDTH: u64 = 72
+/// The column of the `*` in a comment that is indented with one tab.
+priv const INDENT: u64 = 9
+
+/// Adds `text` to an indented comment, filling the lines anew. Blank lines separate paragraphs.
+priv fn push_paragraphs(mut out: str, text: str) {
+    out.push("\t * ")
+    let column = INDENT + 2
+    let at: u64 = 0
+    loop {
+        let start = text.skip_bytes(at, std.text.is_ascii_space)
+        if start == text.len() { break }
+        let end = text.skip_bytes(start, { c => !std.text.is_ascii_space(c) })
+        let is_paragraph = text[at..start].count("\n") > 1
+        if is_paragraph { out.push("\n\t *") }
+        if is_paragraph || column + end - start > WIDTH {
+            out.push("\n\t * ")
+            column = INDENT
+        }
+        if column > INDENT && at > 0 {
+            out.push(" ")
+            column += 1
+        }
+        out.push(text[start..end])
+        column += end - start
+        at = end
+    }
+    out.push("\n")
+}

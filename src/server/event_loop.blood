@@ -1,0 +1,594 @@
+// Port of libwayland's src/event-loop.c.
+namespace wayland.server
+
+/// `struct wl_event_loop`: waits for descriptors, timers and signals and calls their C callbacks.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct EventLoop { pub at: u64 }
+
+priv const LOOP_SIZE: u64 = 176
+
+@inline(always) pub fn EventLoop.is_null(l: EventLoop) -> bool { l.at == 0 }
+@inline(always) priv fn EventLoop.epoll_fd(l: EventLoop) -> i32 needs { std.Unsafe } { wayland.load(l.at, 0) }
+/// The sources to look at again after every dispatch.
+@inline(always) priv fn EventLoop.checks(l: EventLoop) -> wayland.List { wayland.List { at: l.at + 8 } }
+@inline(always) priv fn EventLoop.idles(l: EventLoop) -> wayland.List { wayland.List { at: l.at + 24 } }
+/// Removed sources, which are freed once nothing can refer to them any more.
+@inline(always) priv fn EventLoop.removed(l: EventLoop) -> wayland.List { wayland.List { at: l.at + 40 } }
+@inline(always) priv fn EventLoop.destroy_signal(l: EventLoop) -> PrivSignal { PrivSignal { at: l.at + 56 } }
+@inline(always) priv fn EventLoop.timers(l: EventLoop) -> Timers { Timers { at: l.at + 88 } }
+/// The sources that are ready and have no callback, in that order.
+@inline(always) priv fn EventLoop.ready(l: EventLoop) -> wayland.List { wayland.List { at: l.at + 160 } }
+
+/// `struct wl_event_source`: one thing an event loop waits for.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct EventSource { pub at: u64 }
+
+priv const SOURCE_SIZE: u64 = 112
+
+/// What a source waits for.
+@derive(Copy, Eq)
+@repr(u32)
+priv enum SourceKind {
+    Fd
+    /// The timer descriptor behind every timer of a loop.
+    Timers
+    Timer
+    Signal
+    Idle
+}
+
+/// Bits of a descriptor source's mask.
+pub const EVENT_READABLE: u32 = 1
+pub const EVENT_WRITABLE: u32 = 2
+pub const EVENT_HANGUP: u32 = 4
+pub const EVENT_ERROR: u32 = 8
+
+@inline(always) pub fn EventSource.is_null(s: EventSource) -> bool { s.at == 0 }
+@inline(always) priv fn EventSource.kind(s: EventSource) -> SourceKind needs { std.Unsafe } { wayland.load(s.at, 0) }
+@inline(always) priv fn EventSource.set_kind(s: EventSource, kind: SourceKind) needs { std.Unsafe } { wayland.store(s.at, 0, kind) }
+@inline(always) priv fn EventSource.event_loop(s: EventSource) -> EventLoop needs { std.Unsafe } { EventLoop { at: wayland.load(s.at, 8) } }
+@inline(always) priv fn EventSource.set_event_loop(s: EventSource, l: EventLoop) needs { std.Unsafe } { wayland.store(s.at, 8, l.at) }
+@inline(always) priv fn EventSource.link(s: EventSource) -> wayland.List { wayland.List { at: s.at + 16 } }
+@inline(always) priv fn EventSource.from_link(link: wayland.List) -> EventSource { EventSource { at: link.at - 16 } }
+@inline(always) priv fn EventSource.data(s: EventSource) -> u64 needs { std.Unsafe } { wayland.load(s.at, 32) }
+@inline(always) priv fn EventSource.set_data(s: EventSource, data: u64) needs { std.Unsafe } { wayland.store(s.at, 32, data) }
+/// The descriptor epoll watches: -1 for none, or [[TIMER_REMOVED]].
+@inline(always) priv fn EventSource.fd(s: EventSource) -> i32 needs { std.Unsafe } { wayland.load(s.at, 40) }
+@inline(always) priv fn EventSource.set_fd(s: EventSource, fd: i32) needs { std.Unsafe } { wayland.store(s.at, 40, fd) }
+@inline(always) priv fn EventSource.func(s: EventSource) -> u64 needs { std.Unsafe } { wayland.load(s.at, 48) }
+/// The caller's own descriptor, or the number of the signal.
+@inline(always) priv fn EventSource.number(s: EventSource) -> i32 needs { std.Unsafe } { wayland.load(s.at, 56) }
+@inline(always) priv fn EventSource.set_number(s: EventSource, n: i32) needs { std.Unsafe } { wayland.store(s.at, 56, n) }
+/// The source's place among the loop's ready ones, and what it is ready for. Timers have fields of
+/// their own before these.
+@inline(always) priv fn EventSource.ready_link(s: EventSource) -> wayland.List { wayland.List { at: s.at + 88 } }
+@inline(always) priv fn EventSource.ready_mask(s: EventSource) -> u32 needs { std.Unsafe } { wayland.load(s.at, 104) }
+@inline(always) priv fn EventSource.set_ready_mask(s: EventSource, mask: u32) needs { std.Unsafe } { wayland.store(s.at, 104, mask) }
+
+/// In place of a timer's descriptor: the timer is removed and must not fire any more.
+priv const TIMER_REMOVED: i32 = -2
+
+/// A source with its callback, or without one if `func` is 0. A null source means memory ran out.
+priv fn EventSource.create(kind: SourceKind, l: EventLoop, func: u64, data: u64) -> EventSource needs { std.Unsafe, wayland.C } {
+    let s = EventSource { at: wayland.zalloc(SOURCE_SIZE) }
+    if s.is_null() { return s }
+    s.set_kind(kind)
+    s.set_event_loop(l)
+    s.set_data(data)
+    s.set_fd(-1)
+    wayland.store(s.at, 48, func)
+    s.link().init()
+    s.ready_link().init()
+    s
+}
+
+priv const EPOLLIN: u32 = 1
+priv const EPOLLOUT: u32 = 4
+priv const EPOLLERR: u32 = 8
+priv const EPOLLHUP: u32 = 0x10
+priv const EPOLL_CTL_ADD: i32 = 1
+priv const EPOLL_CTL_DEL: i32 = 2
+priv const EPOLL_CTL_MOD: i32 = 3
+
+/// How many events one `epoll_wait` can report. Each takes up to 4 words of its 128-word buffer.
+priv const MAX_EVENTS: i32 = 32
+
+/// A `struct epoll_event` in 32-bit words. Where the source goes depends on the CPU.
+priv fn epoll_event(events: u32, source: u64) -> [u32; 4] {
+    let at = std.os.epoll_layout(std.os.host_cpu()).data_at
+    let words: [u32; 4] = [events, 0, 0, 0]
+    words[at] = source.to_u32()
+    words[at + 1] = (source >> 32).to_u32()
+    words
+}
+
+/// The epoll events for a mask of `EVENT_READABLE` and `EVENT_WRITABLE`.
+priv fn epoll_events(mask: u32) -> u32 {
+    let events: u32 = if mask & EVENT_READABLE != 0 { EPOLLIN } else { 0 }
+    if mask & EVENT_WRITABLE != 0 { events |= EPOLLOUT }
+    events
+}
+
+/// Watches the source's descriptor. On failure it closes the descriptor, frees the source and
+/// returns a null one.
+priv fn EventSource.watch(s: EventSource, mask: u32) -> EventSource needs { std.Unsafe, wayland.C } {
+    let none = EventSource { at: 0 }
+    if s.fd() < 0 {
+        wayland.C.free(s.at)
+        return none
+    }
+    if wayland.C.epoll_ctl(s.event_loop().epoll_fd(), EPOLL_CTL_ADD, s.fd(), epoll_event(epoll_events(mask), s.at)) < 0 {
+        let _ = wayland.C.close(s.fd())
+        wayland.C.free(s.at)
+        return none
+    }
+    s
+}
+
+/// Calls the `wl_event_loop_fd_func_t` at `func` when `fd` is ready. Hangups and errors are always
+/// reported. The loop watches a duplicate of `fd`, which stays the caller's to close. A null source
+/// means it did not work.
+///
+/// Here and for signals and timers, `func` can be 0. [[Display.next_event]] tells about such a source.
+pub fn EventLoop.add_fd(l: EventLoop, fd: i32, mask: u32, func: u64 = 0, data: u64 = 0) -> EventSource needs { std.Unsafe, wayland.C } {
+    let s = EventSource.create(.Fd, l, func, data)
+    if s.is_null() { return s }
+    s.set_fd(wayland.dupfd_cloexec(fd, 0))
+    s.set_number(fd)
+    s.watch(mask)
+}
+
+/// Changes what a descriptor source waits for. -1 sets `errno`.
+pub fn EventSource.fd_update(s: EventSource, mask: u32) -> i32 needs { std.Unsafe, wayland.C } {
+    wayland.C.epoll_ctl(s.event_loop().epoll_fd(), EPOLL_CTL_MOD, s.fd(), epoll_event(epoll_events(mask), s.at))
+}
+
+priv const O_CLOEXEC: i32 = 0o2000000
+priv const O_NONBLOCK: i32 = 0o4000
+
+/// Calls the `wl_event_loop_signal_func_t` at `func` when the process gets the signal. This blocks
+/// the signal in the calling thread; every other thread must block it too. A null source means it
+/// did not work.
+pub fn EventLoop.add_signal(l: EventLoop, signal: i32, func: u64 = 0, data: u64 = 0) -> EventSource needs { std.Unsafe, wayland.C } {
+    let s = EventSource.create(.Signal, l, func, data)
+    if s.is_null() { return s }
+    s.set_number(signal)
+
+    // A `sigset_t` is 1024 bits.
+    let mask: [u64; 16] = [0; 16]
+    let _ = wayland.C.sigemptyset(mut mask)
+    let _ = wayland.C.sigaddset(mut mask, signal)
+    s.set_fd(wayland.C.signalfd(-1, mask, O_CLOEXEC | O_NONBLOCK))
+    let _ = wayland.C.sigprocmask(wayland.SIG_BLOCK, mask, 0)
+    s.watch(EVENT_READABLE)
+}
+
+/// Takes one signal out of the descriptor. `struct signalfd_siginfo` has 128 bytes.
+priv fn EventSource.drain_signal(s: EventSource) needs { std.Unsafe, wayland.C } {
+    let info: [u8; 128] = [0; 128]
+    let len = wayland.C.read(s.fd(), mut info, 128)
+    if len == 128 || len == -1 && wayland.errno() == wayland.EAGAIN { return }
+    wayland.log(c"signalfd read error: %s\n", wayland.C.strerror(wayland.errno()))
+}
+
+/// Calls the `wl_event_loop_idle_func_t` at `func` once, before the loop next waits. The source is
+/// removed right after the call. A null source means memory ran out.
+pub fn EventLoop.add_idle(l: EventLoop, func: u64, data: u64) -> EventSource needs { std.Unsafe, wayland.C } {
+    let s = EventSource.create(.Idle, l, func, data)
+    if s.is_null() { return s }
+    l.idles().prev().insert(s.link())
+    s
+}
+
+/// Runs the idle callbacks, and those they add.
+pub fn EventLoop.dispatch_idle(l: EventLoop) needs { wayland.Native } {
+    while !l.idles().is_empty() {
+        let s = EventSource.from_link(l.idles().next())
+        wayland.Call.on_idle(s.func(), s.data())
+        s.remove()
+    }
+}
+
+/// Has the source dispatched again after everything else, until all such sources return 0. This is
+/// for sources that can become ready without their descriptor saying so.
+@inline(always) pub fn EventSource.check(s: EventSource) needs { std.Unsafe } { s.event_loop().checks().prev().insert(s.link()) }
+
+/// Removes the source from its loop. Its callback is not called any more, and `s` is dangling.
+pub fn EventSource.remove(s: EventSource) needs { std.Unsafe, wayland.C } {
+    let l = s.event_loop()
+    // Closing is not enough: epoll goes on watching while a duplicate is open.
+    if s.fd() >= 0 {
+        let _ = wayland.C.epoll_ctl(l.epoll_fd(), EPOLL_CTL_DEL, s.fd(), epoll_event(0, 0))
+        let _ = wayland.C.close(s.fd())
+        s.set_fd(-1)
+    }
+    if s.kind() == .Timer && s.fd() != TIMER_REMOVED {
+        let _ = s.timer_update(0)
+        l.timers().unreserve()
+        s.set_fd(TIMER_REMOVED)
+    }
+    s.ready_link().remove()
+    s.ready_link().init()
+    s.link().remove()
+    l.removed().insert(s.link())
+}
+
+priv fn EventLoop.free_removed(l: EventLoop) needs { std.Unsafe, wayland.C } {
+    let link = l.removed().next()
+    while link != l.removed() {
+        let next = link.next()
+        wayland.C.free(EventSource.from_link(link).at)
+        link = next
+    }
+    l.removed().init()
+}
+
+/// A new event loop. A null one sets `errno`.
+pub fn EventLoop.create() -> EventLoop needs { std.Unsafe, wayland.C } {
+    let l = EventLoop { at: wayland.zalloc(LOOP_SIZE) }
+    if l.is_null() { return l }
+    let fd = wayland.epoll_create_cloexec()
+    if fd < 0 {
+        wayland.C.free(l.at)
+        return EventLoop { at: 0 }
+    }
+    wayland.store(l.at, 0, fd)
+    l.checks().init()
+    l.idles().init()
+    l.removed().init()
+    l.ready().init()
+    l.destroy_signal().init()
+    l.timers().init(l)
+    l
+}
+
+/// Tells the destroy listeners and frees the loop. Remove its sources first.
+pub fn EventLoop.destroy(l: EventLoop) needs { wayland.Native } {
+    l.destroy_signal().final_emit(l.at)
+    l.free_removed()
+    l.timers().release()
+    let _ = wayland.C.close(l.epoll_fd())
+    wayland.C.free(l.at)
+}
+
+/// The descriptor that is readable when the loop has something to dispatch.
+@inline(always) pub fn EventLoop.fd(l: EventLoop) -> i32 needs { std.Unsafe } { l.epoll_fd() }
+
+/// Calls the listener when the loop is destroyed.
+@inline(always) pub fn EventLoop.add_destroy_listener(l: EventLoop, listener: Listener) needs { std.Unsafe } { l.destroy_signal().add(listener) }
+
+/// The destroy listener whose callback is `notify`, or a null one.
+@inline(always) pub fn EventLoop.destroy_listener(l: EventLoop, notify: u64) -> Listener needs { std.Unsafe } { l.destroy_signal().get(notify) }
+
+/// Runs idle callbacks, waits up to `timeout` milliseconds for events (-1: forever, 0: not at all)
+/// and calls the sources that are ready. False sets `errno`.
+pub fn EventLoop.dispatch(l: EventLoop, timeout: i32) -> bool needs { wayland.Native } {
+    l.dispatch_idle()
+
+    let events: [u32; 128] = [0; 128]
+    let count = l.wait(mut events, timeout)
+    if count < 0 { return false }
+
+    // Timers go first, so no other source can cancel one that is due.
+    let timers = l.timers().source()
+    for i in 0..count.to_u64() {
+        if ready(events, i) == timers {
+            if !l.timers().dispatch() { return false }
+            break
+        }
+    }
+    let stride = std.os.epoll_layout(std.os.host_cpu()).stride
+    for i in 0..count.to_u64() {
+        let s = ready(events, i)
+        // An earlier callback may have removed it.
+        if s.fd() != -1 { let _ = s.dispatch(events[i * stride]) }
+    }
+
+    l.free_removed()
+    l.dispatch_idle()
+    while l.check_again() {}
+    true
+}
+
+/// The source of event `i`.
+priv fn ready(events: [u32; 128], i: u64) -> EventSource {
+    let layout = std.os.epoll_layout(std.os.host_cpu())
+    let at = i * layout.stride + layout.data_at
+    EventSource { at: events[at].to_u64() | events[at + 1].to_u64() << 32 }
+}
+
+/// Waits for events and returns how many there are. -1 sets `errno`.
+priv fn EventLoop.wait(l: EventLoop, mut events: [u32; 128], timeout: i32) -> i32 needs { std.Unsafe, wayland.C } {
+    let left = timeout
+    let deadline = wayland.Timespec { sec: 0, nsec: 0 }
+    if timeout > 0 { deadline = wayland.Timespec.now(wayland.CLOCK_MONOTONIC).add_ms(timeout.to_i64()) }
+    loop {
+        let count = wayland.C.epoll_wait(l.epoll_fd(), mut events, MAX_EVENTS, left)
+        if count >= 0 || wayland.errno() != wayland.EINTR && wayland.errno() != wayland.EAGAIN { break count }
+        // A signal interrupted the wait.
+        if timeout > 0 {
+            left = deadline.ms_since(wayland.Timespec.now(wayland.CLOCK_MONOTONIC)).to_i32()
+            if left <= 0 { break 0 }
+        }
+    }
+}
+
+/// Dispatches every source marked with [[EventSource.check]]. True means one was still busy.
+priv fn EventLoop.check_again(l: EventLoop) -> bool needs { wayland.Native } {
+    let busy = false
+    let link = l.checks().next()
+    while link != l.checks() {
+        let next = link.next()
+        let result = EventSource.from_link(link).dispatch(0)
+        if result < 0 {
+            wayland.log(c"Source dispatch function returned negative value!\n")
+            wayland.log(c"This would previously accidentally suppress a follow-up dispatch\n")
+        }
+        if result != 0 { busy = true }
+        link = next
+    }
+    busy
+}
+
+/// Keeps a source without a callback for [[EventLoop.take_ready]].
+priv fn EventSource.set_ready(s: EventSource, mask: u32) needs { std.Unsafe } {
+    s.set_ready_mask(mask)
+    s.ready_link().remove()
+    s.event_loop().ready().prev().insert(s.ready_link())
+}
+
+/// The first source that is ready and has no callback, with the mask of what it is ready for.
+pub fn EventLoop.take_ready(l: EventLoop) -> Option<(EventSource, u32)> needs { std.Unsafe } {
+    if l.ready().is_empty() { return .None }
+    let s = EventSource { at: l.ready().next().at - 88 }
+    s.ready_link().remove()
+    s.ready_link().init()
+    .Some((s, s.ready_mask()))
+}
+
+/// Calls the source's callback for these epoll events.
+priv fn EventSource.dispatch(s: EventSource, events: u32) -> i32 needs { wayland.Native } {
+    match s.kind() {
+        .Fd => {
+            let mask: u32 = 0
+            if events & EPOLLIN != 0 { mask |= EVENT_READABLE }
+            if events & EPOLLOUT != 0 { mask |= EVENT_WRITABLE }
+            if events & EPOLLHUP != 0 { mask |= EVENT_HANGUP }
+            if events & EPOLLERR != 0 { mask |= EVENT_ERROR }
+            if s.func() != 0 { return wayland.Call.on_fd(s.func(), s.number(), mask, s.data()) }
+            s.set_ready(mask)
+            0
+        }
+        .Timer => {
+            if s.func() != 0 { return wayland.Call.on_timer(s.func(), s.data()) }
+            s.set_ready(0)
+            0
+        }
+        .Signal => {
+            s.drain_signal()
+            if s.func() != 0 { return wayland.Call.on_signal(s.func(), s.number(), s.data()) }
+            s.set_ready(EVENT_READABLE)
+            0
+        }
+        .Timers | .Idle => 0
+    }
+}
+
+/// `struct wl_timer_heap`: a loop's timers behind one timer descriptor. The armed ones form a binary
+/// heap with the earliest deadline first.
+@derive(Copy, Eq)
+@repr(transparent)
+priv struct Timers { at: u64 }
+
+/// The source of the timer descriptor.
+@inline(always) priv fn Timers.source(t: Timers) -> EventSource { EventSource { at: t.at } }
+/// The address of the heap, an array of timers.
+@inline(always) priv fn Timers.data(t: Timers) -> u64 needs { std.Unsafe } { wayland.load(t.at, 48) }
+@inline(always) priv fn Timers.set_data(t: Timers, data: u64) needs { std.Unsafe } { wayland.store(t.at, 48, data) }
+/// How many timers the array has room for.
+@inline(always) priv fn Timers.space(t: Timers) -> i32 needs { std.Unsafe } { wayland.load(t.at, 56) }
+@inline(always) priv fn Timers.set_space(t: Timers, n: i32) needs { std.Unsafe } { wayland.store(t.at, 56, n) }
+/// How many timers are armed.
+@inline(always) priv fn Timers.active(t: Timers) -> i32 needs { std.Unsafe } { wayland.load(t.at, 60) }
+@inline(always) priv fn Timers.set_active(t: Timers, n: i32) needs { std.Unsafe } { wayland.store(t.at, 60, n) }
+/// How many timers there are.
+@inline(always) priv fn Timers.count(t: Timers) -> i32 needs { std.Unsafe } { wayland.load(t.at, 64) }
+@inline(always) priv fn Timers.set_count(t: Timers, n: i32) needs { std.Unsafe } { wayland.store(t.at, 64, n) }
+
+@inline(always) priv fn Timers.timer(t: Timers, i: i32) -> EventSource needs { std.Unsafe } { EventSource { at: wayland.load(t.data(), i.to_u64() * 8) } }
+/// Puts a timer into place `i` of the heap.
+priv fn Timers.place(t: Timers, i: i32, timer: EventSource) needs { std.Unsafe } {
+    wayland.store(t.data(), i.to_u64() * 8, timer.at)
+    timer.set_heap_index(i)
+}
+
+/// The next timer whose callback is due in the same dispatch.
+@inline(always) priv fn EventSource.next_due(s: EventSource) -> EventSource needs { std.Unsafe } { EventSource { at: wayland.load(s.at, 56) } }
+@inline(always) priv fn EventSource.set_next_due(s: EventSource, next: EventSource) needs { std.Unsafe } { wayland.store(s.at, 56, next.at) }
+@inline(always) priv fn EventSource.deadline(s: EventSource) -> wayland.Timespec needs { std.Unsafe } { wayland.load(s.at, 64) }
+@inline(always) priv fn EventSource.set_deadline(s: EventSource, t: wayland.Timespec) needs { std.Unsafe } { wayland.store(s.at, 64, t) }
+/// The timer's place in the heap, or -1 while it is not armed.
+@inline(always) priv fn EventSource.heap_index(s: EventSource) -> i32 needs { std.Unsafe } { wayland.load(s.at, 80) }
+@inline(always) priv fn EventSource.set_heap_index(s: EventSource, i: i32) needs { std.Unsafe } { wayland.store(s.at, 80, i) }
+
+priv const TFD_TIMER_ABSTIME: i32 = 1
+
+/// Sets the timer descriptor to the earliest deadline, or stops it when no timer is armed.
+priv fn Timers.rearm(t: Timers) -> bool needs { std.Unsafe, wayland.C } {
+    let armed = t.active() > 0
+    let at = if armed { t.timer(0).deadline() } else { wayland.Timespec { sec: 0, nsec: 0 } }
+    // A `struct itimerspec`: no interval, then the time.
+    wayland.C.timerfd_settime(t.source().fd(), if armed { TFD_TIMER_ABSTIME } else { 0 }, [0, 0, at.sec, at.nsec], 0) >= 0
+}
+
+priv fn Timers.init(t: Timers, l: EventLoop) needs { std.Unsafe } {
+    let s = t.source()
+    s.set_kind(.Timers)
+    s.set_event_loop(l)
+    s.set_fd(-1)
+    s.link().init()
+}
+
+priv fn Timers.release(t: Timers) needs { std.Unsafe, wayland.C } {
+    if t.source().fd() != -1 { let _ = wayland.C.close(t.source().fd()) }
+    wayland.C.free(t.data())
+}
+
+/// Makes the timer descriptor when the loop gets its first timer.
+priv fn Timers.open(t: Timers) -> bool needs { std.Unsafe, wayland.C } {
+    let s = t.source()
+    if s.fd() != -1 { return true }
+    let fd = wayland.C.timerfd_create(wayland.CLOCK_MONOTONIC, O_CLOEXEC | O_NONBLOCK)
+    if fd < 0 { return false }
+    if wayland.C.epoll_ctl(s.event_loop().epoll_fd(), EPOLL_CTL_ADD, fd, epoll_event(EPOLLIN, s.at)) < 0 {
+        let _ = wayland.C.close(fd)
+        return false
+    }
+    s.set_fd(fd)
+    true
+}
+
+/// Makes room in the heap for one more timer, so arming it cannot fail.
+priv fn Timers.reserve(t: Timers) -> bool needs { std.Unsafe, wayland.C } {
+    if t.count() + 1 > t.space() {
+        let space = if t.space() >= 8 { t.space() * 2 } else { 8 }
+        let data = wayland.C.realloc(t.data(), space.to_u64() * 8)
+        if data == 0 {
+            wayland.log(c"Allocation failure when expanding timer list\n")
+            return false
+        }
+        t.set_data(data)
+        t.set_space(space)
+    }
+    t.set_count(t.count() + 1)
+    true
+}
+
+/// Gives back the room of a timer that is going away.
+priv fn Timers.unreserve(t: Timers) needs { std.Unsafe, wayland.C } {
+    t.set_count(t.count() - 1)
+    if t.space() >= 16 && t.space() >= 4 * t.count() {
+        let space = t.space() / 2
+        let data = wayland.C.realloc(t.data(), space.to_u64() * 8)
+        if data == 0 {
+            wayland.log(c"Reallocation failure when shrinking timer list\n")
+            return
+        }
+        t.set_data(data)
+        t.set_space(space)
+    }
+}
+
+/// Moves a timer away from the root while a child is due earlier.
+priv fn Timers.sift_down(t: Timers, timer: EventSource) needs { std.Unsafe } {
+    let i = timer.heap_index()
+    loop {
+        let left = i * 2 + 1
+        if left >= t.active() { break }
+        let child = left
+        if left + 1 < t.active() && t.timer(left + 1).deadline() < t.timer(left).deadline() { child = left + 1 }
+        if t.timer(child).deadline() >= timer.deadline() { break }
+        t.place(i, t.timer(child))
+        i = child
+    }
+    t.place(i, timer)
+}
+
+/// Moves a timer toward the root while its parent is due later.
+priv fn Timers.sift_up(t: Timers, timer: EventSource) needs { std.Unsafe } {
+    let i = timer.heap_index()
+    while i > 0 {
+        let parent = (i - 1) / 2
+        if timer.deadline() >= t.timer(parent).deadline() { break }
+        t.place(i, t.timer(parent))
+        i = parent
+    }
+    t.place(i, timer)
+}
+
+/// Takes an armed timer out of the heap.
+priv fn Timers.disarm(t: Timers, timer: EventSource) needs { std.Unsafe, wayland.C } {
+    let i = timer.heap_index()
+    if i < 0 { wayland.die(c"Timer has already been disarmed\n") }
+    timer.set_heap_index(-1)
+    timer.set_deadline(wayland.Timespec { sec: 0, nsec: 0 })
+
+    let end = t.active() - 1
+    t.set_active(end)
+    if i == end { return }
+    // The last timer fills the gap, and at most one of these two moves it.
+    let last = t.timer(end)
+    t.place(i, last)
+    t.sift_down(last)
+    t.sift_up(last)
+}
+
+/// Puts a timer into the heap.
+priv fn Timers.arm(t: Timers, timer: EventSource, deadline: wayland.Timespec) needs { std.Unsafe, wayland.C } {
+    if timer.heap_index() != -1 { wayland.die(c"Timer is already armed\n") }
+    timer.set_deadline(deadline)
+    t.place(t.active(), timer)
+    t.set_active(t.active() + 1)
+    t.sift_up(timer)
+}
+
+/// Calls every timer that is due, earliest first. False sets `errno`.
+priv fn Timers.dispatch(t: Timers) -> bool needs { wayland.Native } {
+    // Collect them before calling any, so a callback that arms a timer again cannot keep this going.
+    let now = wayland.Timespec.now(wayland.CLOCK_MONOTONIC)
+    let first = EventSource { at: 0 }
+    let last = first
+    while t.active() > 0 && t.timer(0).deadline() <= now {
+        let timer = t.timer(0)
+        t.disarm(timer)
+        if first.is_null() { first = timer } else { last.set_next_due(timer) }
+        last = timer
+    }
+    if !last.is_null() { last.set_next_due(EventSource { at: 0 }) }
+    if !t.rearm() { return false }
+
+    let timer = first
+    while !timer.is_null() {
+        if timer.fd() != TIMER_REMOVED { let _ = timer.dispatch(0) }
+        timer = timer.next_due()
+    }
+    true
+}
+
+/// A timer that calls the `wl_event_loop_timer_func_t` at `func`. It does nothing until
+/// [[EventSource.timer_update]] sets it. A null source means it did not work.
+pub fn EventLoop.add_timer(l: EventLoop, func: u64 = 0, data: u64 = 0) -> EventSource needs { std.Unsafe, wayland.C } {
+    let none = EventSource { at: 0 }
+    if !l.timers().open() { return none }
+    let s = EventSource.create(.Timer, l, func, data)
+    if s.is_null() { return s }
+    s.set_heap_index(-1)
+    if !l.timers().reserve() {
+        wayland.C.free(s.at)
+        return none
+    }
+    s
+}
+
+/// Makes the timer fire once, `delay` milliseconds from now. 0 stops it. False sets `errno`.
+pub fn EventSource.timer_update(s: EventSource, delay: i32) -> bool needs { std.Unsafe, wayland.C } {
+    let timers = s.event_loop().timers()
+    if delay <= 0 {
+        if s.heap_index() == -1 { return true }
+        timers.disarm(s)
+        // A timer descriptor that fires too early does no harm, so leave it while others wait.
+        return timers.active() > 0 || timers.rearm()
+    }
+
+    let deadline = wayland.Timespec.now(wayland.CLOCK_MONOTONIC).add_ms(delay.to_i64())
+    if s.heap_index() == -1 {
+        timers.arm(s, deadline)
+    } else {
+        let earlier = deadline < s.deadline()
+        s.set_deadline(deadline)
+        if earlier { timers.sift_up(s) } else { timers.sift_down(s) }
+    }
+    s.heap_index() != 0 || timers.rearm()
+}

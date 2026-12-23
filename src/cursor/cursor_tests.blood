@@ -1,0 +1,156 @@
+namespace wayland.cursor
+
+/// A picture of one color, and the nominal size it is for.
+@derive(Copy)
+priv struct Picture { size: u32, side: u32, delay: u32, color: u32 }
+
+/// A cursor file with these pictures. Its hotspots are one pixel in from the corner.
+priv fn cursor_file(pictures: [Picture]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for word in [MAGIC, HEADER_SIZE.to_u32(), 0x1_0000, pictures.len().to_u32()] { out.push_u32_le(word) }
+    let at = HEADER_SIZE + pictures.len() * ENTRY_SIZE
+    for p in pictures {
+        for word in [PICTURE, p.size, at.to_u32()] { out.push_u32_le(word) }
+        at += PICTURE_HEADER_SIZE + p.side.to_u64() * p.side.to_u64() * 4
+    }
+    for p in pictures {
+        for word in [PICTURE_HEADER_SIZE.to_u32(), PICTURE, p.size, 1, p.side, p.side, 1, 1, p.delay] { out.push_u32_le(word) }
+        for _ in 0..p.side * p.side { out.push_u32_le(p.color) }
+    }
+    out
+}
+
+/// Two sizes, of which the larger one is animated.
+priv const PICTURES: [Picture; 4] = [
+    Picture { size: 24, side: 2, delay: 0, color: 0xFF11_2233 }
+    Picture { size: 48, side: 4, delay: 100, color: 1 }
+    Picture { size: 48, side: 3, delay: 50, color: 2 }
+    Picture { size: 48, side: 4, delay: 200, color: 3 }
+]
+
+test "the pictures closest in size are read" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/c", cursor_file(PICTURES))?
+        for size in [1u32, 24, 36] {
+            let frames = read_cursor("/c", size)?
+            assert frames.len() == 1 && frames[0].width == 2 && frames[0].height == 2 && frames[0].hotspot_x == 1 && frames[0].delay == 0
+            assert frames[0].pixels.len() == 16 && std.bytes.load_u32_le(frames[0].pixels, 12) == 0xFF11_2233
+        }
+        for size in [37u32, 48, 1000] {
+            let frames = read_cursor("/c", size)?
+            assert [f.width for f in frames] == [4, 3, 4] && [f.delay for f in frames] == [100, 50, 200]
+            assert [std.bytes.load_u32_le(f.pixels, 0) for f in frames] == [1, 2, 3]
+        }
+    }
+}
+
+priv fn fails(path: str) -> bool needs { std.sys.Fs } {
+    let frames: Option<Vec<Frame>> = try read_cursor(path, 24)
+    frames.is_none()
+}
+
+test "damaged cursor files are refused" {
+    provide { std.sys.MemFs } {
+        // What to put where in a good file with one picture.
+        for (at, word) in [(0u64, 0u32), (4, 12), (4, 0xFFFF_FFFF), (12, 0), (12, 0x1_0001), (12, 6), (16, 5), (24, 1000), (32, 5), (36, 25), (44, 0), (48, 0x8000), (44, 3), (52, 3), (56, 3)] {
+            let file = cursor_file(PICTURES[..1])
+            for i in 0..4u64 { file[at + i] = (word >> (i * 8).to_u32()).to_u8() }
+            std.sys.Fs.write("/c", file)?
+            assert fails("/c")
+        }
+        let file = cursor_file(PICTURES[..1])
+        assert file.len() == 80
+        file.truncate(79)
+        std.sys.Fs.write("/c", file)?
+        assert fails("/c") && fails("/missing")
+    }
+}
+
+/// Where the test themes are.
+priv const HOME: str = "/home/me"
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if (try path.rsplit_once("/")).ok() is .Some(parts) { std.sys.Fs.make_dir_all(parts.before)? }
+    std.sys.Fs.write_atomic(path, text)?
+}
+
+test "a theme has the cursors of those it inherits from" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", HOME)
+        put("$HOME/.icons/blue/cursors/arrow", "")?
+        put("$HOME/.icons/blue/index.theme", "[Icon Theme]\nName=Blue\nInherits = green, red;grey\r\n")?
+        put("/usr/share/icons/blue/cursors/hand", "")?
+        // Only the first description of a theme counts.
+        put("/usr/share/icons/blue/index.theme", "Inherits=white\n")?
+        put("/usr/share/icons/green/cursors/arrow", "")?
+        put("/usr/share/icons/green/index.theme", "Inherits=blue\n")?
+        put("/usr/share/icons/red/cursors/watch", "")?
+        put("/mine/grey/cursors/dot", "")?
+        put("/usr/share/icons/white/cursors/no", "")?
+        assert [f.path.clone() for f in find_cursors("blue", "/mine")] == ["$HOME/.icons/blue/cursors/arrow", "/usr/share/icons/blue/cursors/hand", "/usr/share/icons/green/cursors/arrow", "/usr/share/icons/red/cursors/watch", "/mine/grey/cursors/dot"]
+        assert [f.name.clone() for f in find_cursors("red")] == ["watch"]
+        assert find_cursors("pink").is_empty()
+
+        std.sys.Env.Test.set("XCURSOR_PATH", "/nowhere:~/.icons")
+        assert [f.name.clone() for f in find_cursors("blue", "/mine")] == ["arrow"]
+    }
+}
+
+/// Writes down requests instead of sending them. A new object is one more than the object that made it.
+priv layer Requests.Log: Requests needs { std.sys.Stdio } {
+    fn send(p: wayland.client.Proxy, opcode: u32, args: [u64]) { std.sys.Stdio.eprintln("${p.at} send $opcode ${[a for a in args]}") }
+    fn create(p: wayland.client.Proxy, opcode: u32, args: [u64], interface: wayland.Interface) -> wayland.client.Proxy {
+        // Descriptors have other numbers every time.
+        std.sys.Stdio.eprintln("${p.at} create $opcode ${[a for a in args[args.len() - 1..]]}")
+        wayland.client.Proxy { at: p.at + 1 }
+    }
+    fn destroy(p: wayland.client.Proxy, opcode: u32) { std.sys.Stdio.eprintln("${p.at} destroy $opcode") }
+}
+
+test "a theme shares its pictures and makes buffers when they are needed" {
+    provide { std.Unsafe, wayland.C, std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        provide { Requests.Log } {
+            std.sys.Env.Test.set("XCURSOR_PATH", "/icons")
+            std.sys.Fs.make_dir_all("/icons/blue/cursors")?
+            std.sys.Fs.write("/icons/blue/cursors/wait", cursor_file(PICTURES))?
+            std.sys.Fs.write("/icons/blue/cursors/README", [1, 2, 3])?
+            let t = Theme.load("blue", 40, wayland.client.Shm { proxy: wayland.client.Proxy { at: 10 } })
+            assert !t.is_null() && t.cursor("README").is_null() && t.cursor("arrow").is_null()
+
+            let c = t.cursor("wait")
+            assert c.image_count() == 3 && wayland.c_text(c.name()) == .Some("wait")
+            assert c.image(1).width() == 3 && c.image(1).hotspot_y() == 1 && c.image(2).delay() == 200
+            // They follow each other for 350 milliseconds.
+            for (time, frame, left) in [(0u32, 0u32, 100u32), (99, 0, 1), (100, 1, 50), (149, 1, 1), (150, 2, 200), (349, 2, 1), (350, 0, 100), (4_294_967_295, 0, 55)] {
+                assert c.frame(time) == frame && c.frame_and_duration(time) == (frame, left)
+            }
+
+            assert c.image(1).buffer().proxy.at == 12 && c.image(1).buffer().proxy.at == 12
+            t.destroy()
+            assert std.sys.Stdio.Capture.stderr_text()? == """
+                10 create 0 [6400]
+                11 create 0 [0]
+                12 destroy 0
+                11 destroy 1
+
+                """
+        }
+    }
+}
+
+test "without a theme there are cursors all the same" {
+    provide { std.Unsafe, wayland.C, std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        provide { Requests.Log } {
+            let shm = wayland.client.Shm { proxy: wayland.client.Proxy { at: 10 } }
+            // The pool starts with room for one pixel, and has to grow.
+            let t = Theme.load("blue", 1, shm)
+            for name in ["left_ptr", "default", "watch", "wait", "hand1", "pointer", "sw-resize"] {
+                assert t.cursor(name).image_count() == 1 && t.cursor(name).frame_and_duration(5) == (0, 0)
+            }
+            t.destroy()
+            assert std.sys.Stdio.Capture.stderr_text()?.starts_with("10 create 0 [4]\n11 send 2 [")
+
+            for size in [0i32, -1, 30_000] { assert Theme.load("blue", size, shm).is_null() }
+        }
+    }
+}

@@ -1,0 +1,363 @@
+// A server and a client in one process, which talk over a socket pair and take what happens from
+// `next_event`. The types on both sides are those that the scanner writes.
+namespace wayland.server
+
+@derive(Copy)
+priv struct Pair {
+    server: Display
+    client: Client
+    display: wayland.client.Display
+}
+
+priv fn Pair.open() -> Pair needs { wayland.Native } {
+    let fds = wayland.C.malloc(8)
+    // `AF_UNIX` and `SOCK_STREAM`.
+    assert wayland.socketpair_cloexec(1, 1, 0, fds) == 0
+    let server = Display.create()
+    let client = Client.create(server, wayland.load(fds, 0))
+    let display = wayland.client.Display.connect_to_fd(wayland.load(fds, 4))
+    wayland.C.free(fds)
+    let p = Pair { server, client, display }
+    assert p.arrives() is .Some(.Connected { client: c }) && c == client
+    p
+}
+
+priv fn Pair.close(p: Pair) needs { wayland.Native } {
+    p.display.disconnect()
+    p.server.destroy_clients()
+    p.server.destroy()
+}
+
+/// Sends what the client has to say, and returns what the server makes of it first. That is nothing
+/// if the library answers on its own.
+priv fn Pair.arrives(p: Pair) -> Option<Event> needs { wayland.Native } {
+    let _ = p.display.flush()
+    p.server.next_event(0)
+}
+
+/// The next event for the client. Nothing if it would have to wait.
+priv fn Pair.answer(p: Pair) -> Option<wayland.client.Event> needs { wayland.Native } {
+    p.server.flush_clients()
+    p.display.next_event(0)
+}
+
+/// The next request of the client.
+priv fn Pair.request(p: Pair) -> Request needs { wayland.Native } fails { std.NotFound } {
+    let .Some(.Requested { request }) = p.arrives() else { fail std.NotFound {} }
+    request
+}
+
+/// Announces the global to the client and has it bind that. Returns the ends of the new object.
+priv fn Pair.bind(p: Pair, g: Global) -> (wayland.client.Proxy, Resource) needs { wayland.Native } fails { std.NotFound } {
+    let registry = p.display.get_registry()
+    assert p.arrives() is .None
+    let proxy = wayland.client.Proxy { at: 0 }
+    while p.answer() is .Some(event) {
+        if wayland.client.RegistryEvent.of(event) is .Some(.Global { name, version, .. }) && name == g.name(p.client) {
+            proxy = registry.bind(name, g.interface(), version)
+        }
+    }
+    registry.destroy()
+    let .Some(.Bound { global, resource }) = p.arrives() else { fail std.NotFound {} }
+    assert global == g && resource.id() == proxy.id()
+    (proxy, resource)
+}
+
+test "a client finds a global, binds it, and hears when it goes" {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            let p = Pair.open()
+            let g = Compositor.create_global(p.server, 6)
+            let registry = p.display.get_registry()
+            let done = p.display.sync()
+            assert p.arrives() is .None
+
+            let event = p.answer().get()?
+            assert event.proxy == registry.proxy && event.interface == "wl_registry"
+            assert wayland.client.RegistryEvent.of(event) is .Some(.Global { name, interface, version }) && interface == "wl_compositor" && version == 6 && name == g.name(p.client)
+            let event = p.answer().get()?
+            assert event.proxy == done.proxy
+            assert wayland.client.CallbackEvent.of(event) is .Some(.Done { .. })
+            assert p.answer() is .None
+
+            let compositor = wayland.client.Compositor.bind(registry, g.name(p.client), 4)
+            assert p.arrives() is .Some(.Bound { global, resource }) && global == g && resource.version() == 4 && resource.id() == compositor.proxy.id()
+
+            let name = g.name(p.client)
+            g.remove()
+            assert wayland.client.RegistryEvent.of(p.answer().get()?) is .Some(.GlobalRemove { name: n }) && n == name
+            g.destroy()
+            p.close()
+        }
+    }
+}
+
+test "requests arrive one by one, with the objects they make" {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            let p = Pair.open()
+            let (proxy, resource) = p.bind(Compositor.create_global(p.server, 6))?
+            let compositor = wayland.client.Compositor { proxy }
+            let surface = compositor.create_surface()
+            let area = compositor.create_region()
+            area.add(-1, 2, 3, 4)
+            surface.set_opaque_region(.Some(area))
+            surface.set_opaque_region(.None)
+            surface.attach(.None, 5, -6)
+
+            let r = p.request()?
+            assert r.resource == resource && r.interface == "wl_compositor"
+            assert CompositorRequest.of(r) is .Some(.CreateSurface { id }) && id.resource.id() == surface.proxy.id() && id.resource.version() == 6 && id.resource.client() == p.client
+            let .Some(.CreateRegion { id: its_area }) = CompositorRequest.of(p.request()?) else { fail std.NotFound {} }
+            assert RegionRequest.of(p.request()?) is .Some(.Add { x, y, width, height }) && x == -1 && y == 2 && width == 3 && height == 4
+            assert SurfaceRequest.of(p.request()?) is .Some(.SetOpaqueRegion { r#region: .Some(given) }) && given == its_area
+            assert SurfaceRequest.of(p.request()?) is .Some(.SetOpaqueRegion { r#region: .None })
+            assert SurfaceRequest.of(p.request()?) is .Some(.Attach { buffer: .None, x, y }) && x == 5 && y == -6
+            assert p.arrives() is .None
+            p.close()
+        }
+    }
+}
+
+test "events carry every kind of argument" {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            let p = Pair.open()
+            let (proxy, resource) = p.bind(Compositor.create_global(p.server, 6))?
+            let its_surface = wayland.client.Compositor { proxy }.create_surface()
+            assert CompositorRequest.of(p.request()?) is .Some(.CreateSurface { .. })
+            let (proxy, resource) = p.bind(Seat.create_global(p.server, 10))?
+            let its_seat = wayland.client.Seat { proxy }
+            let seat = Seat { resource }
+            let its_keyboard = its_seat.get_keyboard()
+            let .Some(.GetKeyboard { id: keyboard }) = SeatRequest.of(p.request()?) else { fail std.NotFound {} }
+            let its_pointer = its_seat.get_pointer()
+            let .Some(.GetPointer { id: pointer }) = SeatRequest.of(p.request()?) else { fail std.NotFound {} }
+
+            seat.send_capabilities(SEAT_CAPABILITY_POINTER | SEAT_CAPABILITY_KEYBOARD)
+            assert wayland.client.SeatEvent.of(p.answer().get()?) is .Some(.Capabilities { capabilities }) && capabilities == 3
+            seat.send_name("sæt 0")
+            assert wayland.client.SeatEvent.of(p.answer().get()?) is .Some(.Name { name }) && name == "sæt 0"
+
+            let fd = wayland.C.memfd_create(c"keymap", 1)
+            assert wayland.C.ftruncate(fd, 1234) == 0
+            keyboard.send_keymap(KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd, 1234)
+            assert wayland.C.close(fd) == 0
+            let event = p.answer().get()?
+            assert event.proxy == its_keyboard.proxy
+            let .Some(.Keymap { format, fd: its_fd, size }) = wayland.client.KeyboardEvent.of(event) else { fail std.NotFound {} }
+            assert format == 1 && size == 1234
+            let stat = std.sys.zero_stat()
+            assert wayland.C.fstat(its_fd, mut stat) == 0 && std.sys.stat_size(stat) == 1234
+            assert wayland.C.close(its_fd) == 0
+
+            let surface = Surface { resource: p.client.object(its_surface.proxy.id()) }
+            keyboard.send_enter(7, surface, [1, 2, 0, 0xFF, 5])
+            assert wayland.client.KeyboardEvent.of(p.answer().get()?) is .Some(.Enter { serial, surface: .Some(entered), keys }) && serial == 7 && entered == its_surface && keys == [1, 2, 0, 0xFF, 5]
+            keyboard.send_enter(8, surface, [])
+            assert wayland.client.KeyboardEvent.of(p.answer().get()?) is .Some(.Enter { serial, keys, .. }) && serial == 8 && keys.is_empty()
+
+            pointer.send_motion(100, wayland.Fixed.from_f64(-1.5), wayland.Fixed.from_i32(300))
+            let event = p.answer().get()?
+            assert event.proxy == its_pointer.proxy && wayland.client.PointerEvent.of(event) is .Some(.Motion { time, surface_x, surface_y }) && time == 100 && surface_x.to_f64() == -1.5 && surface_y.to_i32() == 300
+            p.close()
+        }
+    }
+}
+
+test "an event can make an object, and text can be missing" {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            let p = Pair.open()
+            let (proxy, _) = p.bind(Seat.create_global(p.server, 1))?
+            let its_seat = wayland.client.Seat { proxy }
+            let (proxy, _) = p.bind(DataDeviceManager.create_global(p.server, 3))?
+            let its_device = wayland.client.DataDeviceManager { proxy }.get_data_device(its_seat)
+            let .Some(.GetDataDevice { id: device, .. }) = DataDeviceManagerRequest.of(p.request()?) else { fail std.NotFound {} }
+
+            let offer = DataOffer.create(p.client, 3)
+            assert offer.resource.id() >= 0xFF00_0000
+            device.send_data_offer(offer)
+            offer.send_offer("text/plain")
+            device.send_selection(.Some(offer))
+            device.send_selection(.None)
+            let event = p.answer().get()?
+            assert event.proxy == its_device.proxy
+            let .Some(.DataOffer { id: its_offer }) = wayland.client.DataDeviceEvent.of(event) else { fail std.NotFound {} }
+            assert its_offer.proxy.id() == offer.resource.id()
+            let event = p.answer().get()?
+            assert event.proxy == its_offer.proxy && wayland.client.DataOfferEvent.of(event) is .Some(.Offer { mime_type }) && mime_type == "text/plain"
+            assert wayland.client.DataDeviceEvent.of(p.answer().get()?) is .Some(.Selection { id: .Some(given) }) && given == its_offer
+            assert wayland.client.DataDeviceEvent.of(p.answer().get()?) is .Some(.Selection { id: .None })
+
+            its_offer.accept(9, .Some("text/plain"))
+            assert DataOfferRequest.of(p.request()?) is .Some(.Accept { serial, mime_type: .Some(kind) }) && serial == 9 && kind == "text/plain"
+            its_offer.accept(10, .None)
+            assert DataOfferRequest.of(p.request()?) is .Some(.Accept { serial, mime_type: .None }) && serial == 10
+            p.close()
+        }
+    }
+}
+
+test "an object goes when both sides are done with it" {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            let p = Pair.open()
+            let (proxy, _) = p.bind(Compositor.create_global(p.server, 6))?
+            let compositor = wayland.client.Compositor { proxy }
+            let its_surface = compositor.create_surface()
+            let .Some(.CreateSurface { id: surface }) = CompositorRequest.of(p.request()?) else { fail std.NotFound {} }
+            let id = surface.resource.id()
+
+            its_surface.destroy()
+            let r = p.request()?
+            assert r.resource == surface.resource && SurfaceRequest.of(r) is .Some(.Destroy)
+            // The library leaves the resource to the program, and the client has let go of it already.
+            assert p.client.object(id) == surface.resource
+            surface.send_preferred_buffer_scale(2)
+            surface.resource.destroy()
+            assert p.client.object(id).is_null()
+            assert p.answer() is .None
+
+            // The client learned that the number is free again.
+            assert compositor.create_surface().proxy.id() == id
+            p.close()
+        }
+    }
+}
+
+test "an error reaches the client, and then the client goes" {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            let p = Pair.open()
+            let (proxy, resource) = p.bind(Compositor.create_global(p.server, 6))?
+            let _ = wayland.client.Compositor { proxy }.create_surface()
+            let .Some(.CreateSurface { id: surface }) = CompositorRequest.of(p.request()?) else { fail std.NotFound {} }
+            surface.resource.post_error(SURFACE_ERROR_INVALID_SCALE, "scale 100% too small")
+            assert p.answer() is .None && p.display.error() == wayland.client.EPROTO
+            let e = p.display.protocol_error()
+            assert e.code == SURFACE_ERROR_INVALID_SCALE && e.id == surface.resource.id() && wayland.c_text(e.interface.name()) is .Some(name) && name == "wl_surface"
+
+            assert p.arrives() is .Some(.Disconnected { client }) && client == p.client
+            // Its resources last until the next call.
+            assert resource.client() == p.client
+            assert p.arrives() is .None && p.server.client_list().is_empty()
+            p.close()
+        }
+    }
+}
+
+test "a client that asks for nonsense is disconnected" {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            let p = Pair.open()
+            let (proxy, resource) = p.bind(Compositor.create_global(p.server, 1))?
+            let compositor = wayland.client.Compositor { proxy }
+            let its_surface = compositor.create_surface()
+            assert CompositorRequest.of(p.request()?) is .Some(.CreateSurface { .. })
+            // Version 1 has no such request.
+            its_surface.set_buffer_scale(2)
+            assert p.arrives() is .Some(.Disconnected { client }) && client == p.client
+            assert p.answer() is .None && p.display.error() == wayland.EINVAL
+            assert p.display.protocol_error().code == wayland.client.DISPLAY_ERROR_INVALID_METHOD
+            p.close()
+        }
+    }
+}
+
+test "a client that leaves is reported once" {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            let p = Pair.open()
+            p.display.disconnect()
+            // Even if the program finds out by itself.
+            p.server.flush_clients()
+            assert p.server.next_event(1000) is .Some(.Disconnected { client }) && client == p.client
+            assert p.server.next_event(0) is .None && p.server.client_list().is_empty()
+            p.server.destroy()
+        }
+    }
+}
+
+test "a buffer in shared memory goes from the client to the server and back" {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            let p = Pair.open()
+            assert p.server.init_shm()
+            let _ = p.server.add_shm_format(SHM_FORMAT_XRGB2101010)
+            let (proxy, _) = p.bind(Compositor.create_global(p.server, 6))?
+            let its_surface = wayland.client.Compositor { proxy }.create_surface()
+            assert CompositorRequest.of(p.request()?) is .Some(.CreateSurface { .. })
+
+            // The library has handlers for these, so the program does not hear of them.
+            let registry = p.display.get_registry()
+            assert p.arrives() is .None
+            let its_shm: Option<wayland.client.Shm> = .None
+            while p.answer() is .Some(event) {
+                if wayland.client.RegistryEvent.of(event) is .Some(.Global { name, interface: "wl_shm", version }) { its_shm = .Some(wayland.client.Shm.bind(registry, name, version)) }
+            }
+            let shm = its_shm.get()?
+            let fd = wayland.C.memfd_create(c"pixels", 1)
+            assert wayland.C.ftruncate(fd, 4096) == 0 && wayland.C.write(fd, [0x1122_3344_5566_7788u64], 8) == 8
+            let pool = shm.create_pool(fd, 4096)
+            assert wayland.C.close(fd) == 0
+            let its_buffer = pool.create_buffer(0, 4, 2, 16, wayland.client.SHM_FORMAT_XRGB8888)
+            pool.destroy()
+            its_surface.attach(.Some(its_buffer), 0, 0)
+            let .Some(.Attach { buffer: .Some(buffer), .. }) = SurfaceRequest.of(p.request()?) else { fail std.NotFound {} }
+            let formats: Vec<u32> = []
+            while p.answer() is .Some(event) {
+                if wayland.client.ShmEvent.of(event) is .Some(.Format { format }) { formats.push(format) }
+            }
+            assert formats == [SHM_FORMAT_ARGB8888, SHM_FORMAT_XRGB8888, SHM_FORMAT_XRGB2101010]
+
+            let b = ShmBuffer.get(buffer.resource)
+            assert !b.is_null() && b.width() == 4 && b.height() == 2 && b.stride() == 16 && b.format() == SHM_FORMAT_XRGB8888
+            b.begin_access()
+            let pixels: (u32, u32) = (wayland.load(b.data(), 0), wayland.load(b.data(), 4))
+            b.end_access()
+            assert pixels == (0x5566_7788, 0x1122_3344)
+            buffer.send_release()
+            let event = p.answer().get()?
+            assert event.proxy == its_buffer.proxy && wayland.client.BufferEvent.of(event) is .Some(.Release)
+
+            // A size of no use is the client's mistake.
+            let fd = wayland.C.memfd_create(c"nothing", 1)
+            let _ = shm.create_pool(fd, 0)
+            assert wayland.C.close(fd) == 0
+            assert p.arrives() is .Some(.Disconnected { .. })
+            assert p.answer() is .None && p.display.protocol_error().code == wayland.client.SHM_ERROR_INVALID_STRIDE
+            p.close()
+        }
+    }
+}
+
+test "a queue has only the events of its own objects" {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            let p = Pair.open()
+            let queue = p.display.create_queue()
+            let one = p.display.sync()
+            let two = p.display.sync()
+            two.proxy.set_queue(queue)
+            assert p.arrives() is .None
+            let event = p.display.next_event(1000, queue).get()?
+            assert event.proxy == two.proxy
+            assert p.display.next_event(0, queue) is .None
+            let event = p.display.next_event(0).get()?
+            assert event.proxy == one.proxy
+            assert p.display.next_event(0) is .None
+            one.destroy()
+            two.destroy()
+            queue.destroy()
+            p.close()
+        }
+    }
+}
+
+test "values say which numbers and versions they belong to" {
+    assert !shm_format_is_valid(2, 1) && shm_format_is_valid(SHM_FORMAT_ARGB8888, 1)
+    assert seat_capability_is_valid(7, 1) && seat_capability_is_valid(0, 1) && !seat_capability_is_valid(8, 1)
+    assert !display_error_is_valid(4, 1) && display_error_is_valid(3, 1)
+    assert pointer_axis_source_is_valid(POINTER_AXIS_SOURCE_WHEEL, 5) && !pointer_axis_source_is_valid(POINTER_AXIS_SOURCE_WHEEL_TILT, 5) && pointer_axis_source_is_valid(POINTER_AXIS_SOURCE_WHEEL_TILT, 6)
+}

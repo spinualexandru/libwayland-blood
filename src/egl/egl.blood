@@ -1,0 +1,69 @@
+// Port of libwayland's egl/wayland-egl.c.
+namespace wayland.egl
+
+/// `struct wl_egl_window` of wayland-egl-backend.h: a surface that EGL draws to. Programs set its
+/// size. The EGL driver sets everything that has a setter here.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Window { pub at: u64 }
+
+/// The layout of `struct wl_egl_window` that this is. Drivers check it.
+pub const WINDOW_VERSION: i64 = 3
+
+priv const WINDOW_SIZE: u64 = 64
+
+pub fn Window.is_null(w: Window) -> bool { w.at == 0 }
+pub fn Window.version(w: Window) -> i64 needs { std.Unsafe } { wayland.load(w.at, 0) }
+/// The size the next buffer should have.
+pub fn Window.width(w: Window) -> i32 needs { std.Unsafe } { wayland.load(w.at, 8) }
+pub fn Window.height(w: Window) -> i32 needs { std.Unsafe } { wayland.load(w.at, 12) }
+/// How far the next buffer moves the surface's top left corner.
+pub fn Window.dx(w: Window) -> i32 needs { std.Unsafe } { wayland.load(w.at, 16) }
+pub fn Window.dy(w: Window) -> i32 needs { std.Unsafe } { wayland.load(w.at, 20) }
+/// The size of the buffer the surface has now.
+pub fn Window.attached_width(w: Window) -> i32 needs { std.Unsafe } { wayland.load(w.at, 24) }
+pub fn Window.attached_height(w: Window) -> i32 needs { std.Unsafe } { wayland.load(w.at, 28) }
+pub fn Window.set_attached_size(w: Window, width: i32, height: i32) needs { std.Unsafe } {
+    wayland.store(w.at, 24, width)
+    wayland.store(w.at, 28, height)
+}
+/// What the driver's callbacks get.
+pub fn Window.driver_data(w: Window) -> u64 needs { std.Unsafe } { wayland.load(w.at, 32) }
+pub fn Window.set_driver_data(w: Window, data: u64) needs { std.Unsafe } { wayland.store(w.at, 32, data) }
+/// The driver's `void (*)(struct wl_egl_window *, void *)` for a resize, or 0.
+pub fn Window.resize_callback(w: Window) -> u64 needs { std.Unsafe } { wayland.load(w.at, 40) }
+pub fn Window.set_resize_callback(w: Window, f: u64) needs { std.Unsafe } { wayland.store(w.at, 40, f) }
+/// The driver's `void (*)(void *)` for the end of the window, or 0.
+pub fn Window.destroy_callback(w: Window) -> u64 needs { std.Unsafe } { wayland.load(w.at, 48) }
+pub fn Window.set_destroy_callback(w: Window, f: u64) needs { std.Unsafe } { wayland.store(w.at, 48, f) }
+pub fn Window.surface(w: Window) -> wayland.client.Surface needs { std.Unsafe } { wayland.client.Surface { proxy: wayland.client.Proxy { at: wayland.load(w.at, 56) } } }
+
+/// A window on `surface`. It is null if a side is not positive or memory ran out.
+pub fn Window.create(surface: wayland.client.Surface, width: i32, height: i32) -> Window needs { std.Unsafe, wayland.C } {
+    if width <= 0 || height <= 0 { return Window { at: 0 } }
+    let w = Window { at: wayland.zalloc(WINDOW_SIZE) }
+    if w.is_null() { return w }
+    wayland.store(w.at, 0, WINDOW_VERSION)
+    wayland.store(w.at, 8, width)
+    wayland.store(w.at, 12, height)
+    wayland.store(w.at, 56, surface.proxy.at)
+    w
+}
+
+/// Tells the driver that the window ends, and frees it. The surface stays.
+pub fn Window.destroy(w: Window) needs { wayland.Native } {
+    if w.destroy_callback() != 0 { wayland.Call.release(w.destroy_callback(), w.driver_data()) }
+    wayland.C.free(w.at)
+}
+
+/// Has the next buffer be `width` by `height` pixels and moves the surface by `dx` and `dy`. Does
+/// nothing if a side is not positive. From version 5 of `wl_surface` on, use its `offset` request
+/// to move the surface, and leave both at 0 here.
+pub fn Window.resize(w: Window, width: i32, height: i32, dx: i32 = 0, dy: i32 = 0) needs { wayland.Native } {
+    if width <= 0 || height <= 0 { return }
+    wayland.store(w.at, 8, width)
+    wayland.store(w.at, 12, height)
+    wayland.store(w.at, 16, dx)
+    wayland.store(w.at, 20, dy)
+    if w.resize_callback() != 0 { wayland.Call.notify(w.resize_callback(), w.at, w.driver_data()) }
+}

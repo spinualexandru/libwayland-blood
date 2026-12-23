@@ -1,0 +1,452 @@
+/// A protocol, as its file describes it.
+namespace wayland.scanner
+
+pub struct Protocol {
+    pub name: str
+    pub copyright: Option<str>
+    pub description: Option<Description>
+    pub interfaces: Vec<Interface>
+}
+
+pub struct Description {
+    pub summary: str
+    pub text: str
+}
+
+pub struct Interface {
+    pub name: str
+    pub version: u64
+    pub description: Option<Description>
+    pub requests: Vec<Message>
+    pub events: Vec<Message>
+    pub enumerations: Vec<Enumeration>
+}
+
+/// A request or an event.
+pub struct Message {
+    /// Where it is in the file.
+    pub line: u64
+    pub name: str
+    pub description: Option<Description>
+    pub args: Vec<Arg>
+    pub is_destructor: bool
+    pub since: u64
+    /// Zero if it is not deprecated.
+    pub deprecated_since: u64
+}
+
+pub struct Arg {
+    pub name: str
+    pub kind: ArgType
+    pub is_nullable: bool
+    /// The interface of an object, if the protocol fixes it.
+    pub interface: Option<str>
+    /// The enum the values are from, as `name` or `interface.name`.
+    pub enumeration: Option<str>
+    pub summary: Option<str>
+}
+
+@derive(Copy, Eq)
+pub enum ArgType {
+    Int
+    Uint
+    Fixed
+    String
+    Object
+    NewId
+    Array
+    Fd
+}
+
+pub struct Enumeration {
+    pub name: str
+    pub description: Option<Description>
+    pub is_bitfield: bool
+    pub entries: Vec<Entry>
+}
+
+pub struct Entry {
+    pub name: str
+    /// The number as the file writes it, so perhaps in hexadecimal.
+    pub value: str
+    pub summary: Option<str>
+    pub description: Option<Description>
+    pub since: u64
+    /// Zero if it is not deprecated.
+    pub deprecated_since: u64
+}
+
+/// The most text upstream's scanner has room for in a description or a copyright notice.
+priv const MAX_TEXT: u64 = 8192
+
+/// Reads the events of a file from the front.
+priv struct Parser {
+    document: Document
+    at: u64
+    notes: Vec<Note>
+}
+
+/// The protocol in this file. What looks wrong but does no harm is added to `notes`.
+pub fn Protocol.read(move document: Document, mut notes: Vec<Note>) -> Protocol fails { Problem } {
+    let p = Parser { document, at: 0, notes: [] }
+    let result = try p.root()
+    for note in move p.notes { notes.push(note) }
+    result?
+}
+
+priv fn Parser.root(mut p: Parser) -> Protocol fails { Problem } {
+    let .Some(root) = p.child("")? else { fail Problem.Protocol { line: 1, text: "no protocol in this file" } }
+    if root.name != "protocol" { fail root.misplaced() }
+    let protocol = p.protocol(root)?
+    if p.document.problem is .Some(problem) { fail problem.clone() }
+    protocol
+}
+
+/// The next element inside `parent`, or nothing at its end. Elements that protocols do not have are
+/// left out, but not what is in them. An element that belongs further out ends the parent early:
+/// upstream only warns about a request inside another one, and takes both.
+priv fn Parser.child(mut p: Parser, parent: str) -> Option<Element> fails { Problem } {
+    loop {
+        match p.next()? {
+            .Open(e) => {
+                if depth_of(e.name) > depth_of(parent) { break .Some(e) }
+                if depth_of(e.name) > 0 {
+                    p.at -= 1
+                    break .None
+                }
+            },
+            .Close(name) => if name == parent { break .None },
+            .Text(_) => {},
+        }
+    }
+}
+
+priv fn Parser.next(mut p: Parser) -> Event fails { Problem } {
+    if p.document.events.get_cloned(p.at) is .Some(event) {
+        p.at += 1
+        return event
+    }
+    match p.document.problem {
+        .Some(problem) => fail problem.clone(),
+        .None => fail Problem.Protocol { line: 1, text: "no protocol in this file" },
+    }
+}
+
+/// How far inside a protocol file an element belongs, or zero if it belongs to none.
+priv fn depth_of(name: str) -> u64 {
+    match name {
+        "protocol" => 1,
+        "copyright" | "interface" => 2,
+        "request" | "event" | "enum" => 3,
+        "arg" | "entry" => 4,
+        "description" => 5,
+        _ => 0,
+    }
+}
+
+priv fn Parser.protocol(mut p: Parser, e: Element) -> Protocol fails { Problem } {
+    let name = e.identifier("protocol", .Standalone)?
+    let protocol = Protocol { name, copyright: .None, description: .None, interfaces: [] }
+    while p.child(e.name)? is .Some(child) {
+        match child.name {
+            "copyright" => protocol.copyright = .Some(p.text(child)?),
+            "description" => protocol.description = .Some(p.description(child)?),
+            "interface" => protocol.interfaces.push(p.interface(child)?),
+            _ => fail child.misplaced(),
+        }
+    }
+    for i in protocol.interfaces {
+        for m in i.requests { protocol.check_enumerations(i, m)? }
+        for m in i.events { protocol.check_enumerations(i, m)? }
+    }
+    protocol
+}
+
+/// The text of an element, up to its end. Text before an element inside it is lost, as upstream
+/// does it.
+priv fn Parser.text(mut p: Parser, e: Element) -> str fails { Problem } {
+    let text = ""
+    let depth: u64 = 1
+    while depth > 0 {
+        match p.next()? {
+            .Open(_) => {
+                text.clear()
+                depth += 1
+            },
+            .Text(more) => {
+                text.push(more)
+                if text.len() > MAX_TEXT { fail e.wrong("too much character data") }
+            },
+            .Close(_) => depth -= 1,
+        }
+    }
+    text
+}
+
+priv fn Parser.description(mut p: Parser, e: Element) -> Description fails { Problem } {
+    let .Some(summary) = e.get("summary") else { fail e.wrong("description without summary") }
+    Description { summary, text: p.text(e)? }
+}
+
+priv fn Parser.interface(mut p: Parser, e: Element) -> Interface fails { Problem } {
+    let name = e.identifier("interface", .Standalone)?
+    let version = e.version()?
+    if version == 0 { fail e.wrong("no interface version given") }
+    match e.get("frozen") ?? "false" {
+        "true" => if version != 1 { fail e.wrong("frozen interface must have version 1") },
+        "false" => {},
+        other => fail e.wrong("invalid value ($other) frozen attribute (only true/false are accepted)"),
+    }
+    let interface = Interface { name, version, description: .None, requests: [], events: [], enumerations: [] }
+    let since: u64 = 1
+    while p.child(e.name)? is .Some(child) {
+        match child.name {
+            "description" => interface.description = .Some(p.description(child)?),
+            "request" | "event" => {
+                let message = p.message(child, version)?
+                p.check_order(child, since, message.since)
+                since = message.since
+                if child.name == "request" { interface.requests.push(message) } else { interface.events.push(message) }
+            },
+            "enum" => interface.enumerations.push(p.enumeration(child, version)?),
+            _ => fail child.misplaced(),
+        }
+    }
+    interface
+}
+
+/// Messages and entries should be listed in the order they were added to the protocol.
+priv fn Parser.check_order(mut p: Parser, e: Element, before: u64, since: u64) {
+    if since < before { p.notes.push(Note { line: e.line, text: "since version not increasing" }) }
+}
+
+priv fn Parser.message(mut p: Parser, e: Element, version: u64) -> Message fails { Problem } {
+    // Upstream says "request" for events too.
+    let name = e.identifier("request", .Standalone)?
+    let is_destructor = e.get("type") == .Some("destructor")
+    let since = e.since(version)?
+    let deprecated_since = e.deprecated_since(since, version)?
+    if name == "destroy" && !is_destructor { fail e.wrong("destroy request should be destructor type") }
+    let message = Message {
+        line: e.line,
+        name,
+        description: .None,
+        args: [],
+        is_destructor,
+        since,
+        deprecated_since,
+    }
+    while p.child(e.name)? is .Some(child) {
+        match child.name {
+            "description" => message.description = .Some(p.description(child)?),
+            "arg" => {
+                message.args.push(child.arg()?)
+                while p.child(child.name)? is .Some(inner) {
+                    if inner.name != "description" { fail inner.misplaced() }
+                    // The description of an argument becomes that of the message, as upstream does it.
+                    message.description = .Some(p.description(inner)?)
+                }
+            },
+            _ => fail child.misplaced(),
+        }
+    }
+    message
+}
+
+priv fn Element.arg(e: Element) -> Arg fails { Problem } {
+    let name = e.identifier("argument", .Standalone)?
+    let .Some(type_name) = e.get("type") else { fail e.wrong("no argument type given") }
+    let kind: ArgType = match type_name {
+        "int" => .Int,
+        "uint" => .Uint,
+        "fixed" => .Fixed,
+        "string" => .String,
+        "object" => .Object,
+        "new_id" => .NewId,
+        "array" => .Array,
+        "fd" => .Fd,
+        _ => fail e.wrong("unknown type ($type_name)"),
+    }
+    let interface = e.get("interface")
+    if interface is .Some(i) {
+        if !(kind is .Object | .NewId) { fail e.wrong("interface attribute not allowed for type $type_name") }
+        e.check_identifier(i, .Standalone)?
+    }
+    let allow_null = e.get("allow-null")
+    if allow_null is .Some(text) {
+        if text != "true" && text != "false" { fail e.wrong("invalid value for allow-null attribute ($text)") }
+        if !(kind is .Object | .String) {
+            fail e.wrong("allow-null is only valid for objects, strings, and arrays")
+        }
+    }
+    let enumeration = e.get("enum")
+    Arg {
+        name,
+        kind,
+        is_nullable: allow_null == .Some("true"),
+        interface,
+        enumeration: if enumeration == .Some("") { .None } else { enumeration },
+        summary: e.get("summary"),
+    }
+}
+
+priv fn Parser.enumeration(mut p: Parser, e: Element, version: u64) -> Enumeration fails { Problem } {
+    let name = e.identifier("enum", .Trailing)?
+    let bitfield = e.get("bitfield") ?? "false"
+    if bitfield != "true" && bitfield != "false" {
+        fail e.wrong("invalid value ($bitfield) for bitfield attribute (only true/false are accepted)")
+    }
+    let enumeration = Enumeration { name, description: .None, is_bitfield: bitfield == "true", entries: [] }
+    let since: u64 = 1
+    while p.child(e.name)? is .Some(child) {
+        match child.name {
+            "description" => enumeration.description = .Some(p.description(child)?),
+            "entry" => {
+                let entry = p.entry(child, version)?
+                p.check_order(child, since, entry.since)
+                since = entry.since
+                enumeration.entries.push(entry)
+            },
+            _ => fail child.misplaced(),
+        }
+    }
+    if enumeration.entries.is_empty() { fail e.wrong("enumeration ${enumeration.name} was empty") }
+    enumeration
+}
+
+priv fn Parser.entry(mut p: Parser, e: Element, version: u64) -> Entry fails { Problem } {
+    let name = e.identifier("entry", .Trailing)?
+    let .Some(value) = e.get("value") else { fail e.wrong("no entry value given") }
+    let since = e.since(version)?
+    let deprecated_since = e.deprecated_since(since, version)?
+    let entry = Entry { name, value, summary: e.get("summary"), description: .None, since, deprecated_since }
+    while p.child(e.name)? is .Some(child) {
+        if child.name != "description" { fail child.misplaced() }
+        entry.description = .Some(p.description(child)?)
+    }
+    entry
+}
+
+/// Values from a bitfield have to be unsigned, and values from any enum have to be numbers.
+priv fn Protocol.check_enumerations(p: Protocol, i: Interface, m: Message) fails { Problem } {
+    for a in m.args {
+        let .Some(name) = a.enumeration else { continue }
+        match a.kind {
+            .Uint => {},
+            .Int => {
+                if p.find_enumeration(i, name) is .Some(e) && e.is_bitfield {
+                    fail Problem.Protocol { line: m.line, text: "bitfield-style enum must only be referenced by uint" }
+                }
+            },
+            _ => fail Problem.Protocol { line: m.line, text: "enumeration-style argument has wrong type" },
+        }
+    }
+}
+
+/// The enum that messages of `i` call `name`, which can be `interface.name`.
+pub fn Protocol.find_enumeration(p: Protocol, i: Interface, name: str) -> Option<Enumeration> {
+    let path = try { name.rsplit_once(".")? } catch { NotFound {} => std.text.Pair { before: i.name.clone(), after: name.clone() } }
+    let .Some(owner) = p.interfaces.find({ other => other.name == path.before }) else { return .None }
+    owner.enumerations.find { e => e.name == path.after }
+}
+
+/// The interfaces that arguments name, each once and in order.
+pub fn Protocol.used_interfaces(p: Protocol) -> Vec<str> {
+    let names: Vec<str> = []
+    for i in p.interfaces {
+        for m in i.requests { m.add_interfaces(mut names) }
+        for m in i.events { m.add_interfaces(mut names) }
+    }
+    names.sort()
+    names.dedup()
+    names
+}
+
+priv fn Message.add_interfaces(m: Message, mut names: Vec<str>) {
+    for a in m.args {
+        if a.interface is .Some(name) { names.push(name.clone()) }
+    }
+}
+
+/// A new object whose interface the sender chooses, as in `wl_registry.bind`.
+pub fn Arg.is_any_new_id(a: Arg) -> bool { a.kind is .NewId && a.interface.is_none() }
+
+priv fn Element.get(e: Element, name: str) -> Option<str> {
+    for a in e.attributes {
+        if a.name == name { return .Some(a.value.clone()) }
+    }
+    .None
+}
+
+priv fn Element.wrong(e: Element, text: str) -> Problem {
+    .Protocol { line: e.line, text: text.clone() }
+}
+
+priv fn Element.misplaced(e: Element) -> Problem {
+    e.wrong("<${e.name}> cannot be here")
+}
+
+/// Where in a C identifier a name ends up.
+@derive(Copy)
+priv enum Role {
+    /// On its own or first.
+    Standalone
+    /// After something else, so it can start with a digit.
+    Trailing
+}
+
+/// The element's name. `what` says what kind of element this is.
+priv fn Element.identifier(e: Element, what: str, role: Role) -> str fails { Problem } {
+    let .Some(name) = e.get("name") else { fail e.wrong("no $what name given") }
+    e.check_identifier(name, role)?
+    name
+}
+
+priv fn Element.check_identifier(e: Element, name: str, role: Role) fails { Problem } {
+    if name.is_empty() { fail e.wrong("element name is empty") }
+    let fits = name.skip_bytes(0, { c => std.text.is_ascii_alnum(c) || c == '_' }) == name.len()
+    match role {
+        .Trailing => if !fits { fail e.wrong("'$name' is not a valid trailing identifier part") },
+        .Standalone => {
+            if !fits || std.text.is_ascii_digit(name.byte(0)) {
+                fail e.wrong("'$name' is not a valid standalone identifier")
+            }
+        },
+    }
+}
+
+/// The version this element gives itself, or zero.
+priv fn Element.version(e: Element) -> u64 fails { Problem } {
+    let .Some(text) = e.get("version") else { return 0 }
+    let .Some(version) = parse_version(text) else { fail e.wrong("wrong version ($text)") }
+    version
+}
+
+/// The version of the interface that added this, in an interface of version `version`.
+priv fn Element.since(e: Element, version: u64) -> u64 fails { Problem } {
+    let .Some(text) = e.get("since") else { return 1 }
+    let .Some(since) = parse_version(text) else { fail e.wrong("invalid integer ($text)") }
+    if since > version { fail e.wrong("since ($since) larger than version ($version)") }
+    since
+}
+
+/// The version of the interface that deprecated this, or zero.
+priv fn Element.deprecated_since(e: Element, since: u64, version: u64) -> u64 fails { Problem } {
+    let .Some(text) = e.get("deprecated-since") else { return 0 }
+    let .Some(deprecated) = parse_version(text) else { fail e.wrong("invalid integer ($text)") }
+    if deprecated > version { fail e.wrong("deprecated-since ($deprecated) larger than version ($version)") }
+    if deprecated > 0 && deprecated <= since {
+        fail e.wrong("deprecated-since version ($deprecated) smaller or equal to since version ($since)")
+    }
+    deprecated
+}
+
+/// Reads a number that fits a C `int`. Like C's `strtol`, this allows spaces and a plus sign in
+/// front.
+priv fn parse_version(text: str) -> Option<u64> {
+    let digits = text.trim_start()
+    if digits.starts_with("+") { digits = digits[1..].clone() }
+    if digits.skip_bytes(0, std.text.is_ascii_digit) < digits.len() { return .None }
+    let n = try { std.text.parse_u64(digits)? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    if n <= std.i32.MAX.to_u64() { .Some(n) } else { .None }
+}

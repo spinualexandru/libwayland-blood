@@ -1,0 +1,207 @@
+// Port of the wl_map half of libwayland's src/wayland-util.c.
+namespace wayland
+
+/// `struct wl_map`: protocol objects by id. Clients pick ids from 1 up and servers from
+/// [[SERVER_ID_START]] up, and each side has its own table. The first client slot is id 0, which
+/// means null on the wire.
+///
+/// A table slot is one word. Bit 0 marks a free slot, whose upper bits then hold the next free
+/// slot. In a used slot bit 1 is the entry's flag and the rest is the object's address.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct ObjectMap { pub at: u64 }
+
+pub const OBJECT_MAP_SIZE: u64 = 56
+
+/// Which side of the connection a map belongs to.
+pub const SERVER_SIDE: u32 = 0
+pub const CLIENT_SIDE: u32 = 1
+
+/// The first object id a server hands out.
+pub const SERVER_ID_START: u32 = 0xff00_0000
+
+/// The most objects one side can have alive.
+priv const MAX_OBJECTS: u32 = 0x00f0_0000
+
+priv const SLOT_SIZE: u64 = 8
+priv const SLOT_FREE: u64 = 1
+priv const SLOT_FLAG: u64 = 2
+priv const SLOT_TAG: u64 = 3
+
+/// `ENOSPC`: the map is full.
+priv const ENOSPC: i32 = 28
+
+/// The table for ids below [[SERVER_ID_START]].
+@inline(always) pub fn ObjectMap.client_entries(m: ObjectMap) -> Array { Array { at: m.at } }
+/// The table for ids from [[SERVER_ID_START]] up.
+@inline(always) pub fn ObjectMap.server_entries(m: ObjectMap) -> Array { Array { at: m.at + ARRAY_SIZE } }
+@inline(always) pub fn ObjectMap.side(m: ObjectMap) -> u32 needs { std.Unsafe } { load(m.at, 48) }
+@inline(always) priv fn ObjectMap.free_list(m: ObjectMap) -> u32 needs { std.Unsafe } { load(m.at, 52) }
+@inline(always) priv fn ObjectMap.set_free_list(m: ObjectMap, slot: u32) needs { std.Unsafe } { store(m.at, 52, slot) }
+
+/// One object of a map.
+@derive(Copy, Eq)
+pub struct MapEntry {
+    /// The object's address.
+    pub data: u64
+    /// Bit 0: [[MAP_ENTRY_LEGACY]] on a server, [[MAP_ENTRY_ZOMBIE]] on a client.
+    pub flags: u32
+}
+
+/// Server side: the object is a bare `wl_object` from before resources were opaque.
+pub const MAP_ENTRY_LEGACY: u32 = 1
+/// Client side: the object is destroyed, but the server has not confirmed its id is free.
+pub const MAP_ENTRY_ZOMBIE: u32 = 1
+
+/// Where an id is stored: its table and its slot in that table.
+@derive(Copy)
+priv struct Place { table: Array, index: u32 }
+
+priv fn ObjectMap.place(m: ObjectMap, id: u32) -> Place {
+    if id < SERVER_ID_START {
+        Place { table: m.client_entries(), index: id }
+    } else {
+        Place { table: m.server_entries(), index: id - SERVER_ID_START }
+    }
+}
+
+@inline(always) priv fn slot_count(table: Array) -> u64 needs { std.Unsafe } { table.size() / SLOT_SIZE }
+@inline(always) priv fn slot(table: Array, index: u64) -> u64 needs { std.Unsafe } { load(table.data(), index * SLOT_SIZE) }
+@inline(always) priv fn set_slot(table: Array, index: u64, word: u64) needs { std.Unsafe } { store(table.data(), index * SLOT_SIZE, word) }
+@inline(always) priv fn used_word(data: u64, flags: u32) -> u64 { data | (flags.to_u64() & 1) << 1 }
+
+/// Makes `m` an empty map for one side of a connection.
+pub fn ObjectMap.init(m: ObjectMap, side: u32) needs { std.Unsafe } {
+    m.client_entries().init()
+    m.server_entries().init()
+    store(m.at, 48, side)
+    m.set_free_list(0)
+}
+
+/// Frees both tables, but none of the objects in them.
+pub fn ObjectMap.release(m: ObjectMap) needs { std.Unsafe, C } {
+    m.client_entries().release()
+    m.server_entries().release()
+}
+
+/// Stores `data` under a new id of this side and returns the id. 0 means the map is full or
+/// memory ran out.
+pub fn ObjectMap.insert_new(m: ObjectMap, flags: u32, data: u64) -> u32 needs { std.Unsafe, C } {
+    let client = m.side() == CLIENT_SIDE
+    let table = if client { m.client_entries() } else { m.server_entries() }
+    let base: u32 = if client { 0 } else { SERVER_ID_START }
+
+    let free = m.free_list()
+    let index: u64 = if free != 0 {
+        let i = (free >> 1).to_u64()
+        m.set_free_list(slot(table, i).to_u32())
+        i
+    } else {
+        let i = slot_count(table)
+        if table.add(SLOT_SIZE) == 0 { return 0 }
+        i
+    }
+
+    // The tables only grow, so a full one never recovers. The caller drops the connection.
+    if index > MAX_OBJECTS.to_u64() {
+        // The new slot holds garbage that a walk over the map would follow.
+        set_slot(table, index, 0)
+        set_errno(ENOSPC)
+        return 0
+    }
+    set_slot(table, index, used_word(data, flags))
+    index.to_u32() + base
+}
+
+/// Stores `data` under an id the other side picked. False sets `errno`: ids must be used in order.
+pub fn ObjectMap.insert_at(m: ObjectMap, flags: u32, id: u32, data: u64) -> bool needs { std.Unsafe, C } {
+    let p = m.place(id)
+    if !p.table.reach(p.index) { return false }
+    set_slot(p.table, p.index.to_u64(), used_word(data, flags))
+    true
+}
+
+/// Makes sure the table has a slot at `index`, which may be at most one past its end.
+priv fn Array.reach(table: Array, index: u32) -> bool needs { std.Unsafe, C } {
+    if index > MAX_OBJECTS {
+        set_errno(ENOSPC)
+        return false
+    }
+    let count = slot_count(table)
+    if count < index {
+        set_errno(EINVAL)
+        return false
+    }
+    count > index || table.add(SLOT_SIZE) != 0
+}
+
+/// Takes an id the other side announced for a new object, before the object itself exists.
+/// False sets `errno`: the id is out of order, still in use, or not the other side's to pick.
+pub fn ObjectMap.reserve_new(m: ObjectMap, id: u32) -> bool needs { std.Unsafe, C } {
+    let own = if id < SERVER_ID_START { CLIENT_SIDE } else { SERVER_SIDE }
+    if m.side() == own {
+        set_errno(EINVAL)
+        return false
+    }
+
+    let p = m.place(id)
+    let fresh = slot_count(p.table) == p.index
+    if !p.table.reach(p.index) { return false }
+    let index = p.index.to_u64()
+    if fresh {
+        set_slot(p.table, index, 0)
+    } else if slot(p.table, index) != 0 {
+        set_errno(EINVAL)
+        return false
+    }
+    true
+}
+
+/// Frees an id this side picked, for [[ObjectMap.insert_new]] to use again. The other side's ids
+/// are left alone.
+pub fn ObjectMap.remove(m: ObjectMap, id: u32) needs { std.Unsafe } {
+    let own = if id < SERVER_ID_START { CLIENT_SIDE } else { SERVER_SIDE }
+    if m.side() != own { return }
+    let p = m.place(id)
+    set_slot(p.table, p.index.to_u64(), m.free_list().to_u64())
+    m.set_free_list(p.index << 1 | 1)
+}
+
+/// The entry stored under `id`. A free or unknown id gives a zero entry.
+pub fn ObjectMap.entry(m: ObjectMap, id: u32) -> MapEntry needs { std.Unsafe } {
+    let p = m.place(id)
+    let index = p.index.to_u64()
+    if index >= slot_count(p.table) { return MapEntry { data: 0, flags: 0 } }
+    entry_of(slot(p.table, index))
+}
+
+priv fn entry_of(word: u64) -> MapEntry {
+    if word & SLOT_FREE != 0 { return MapEntry { data: 0, flags: 0 } }
+    MapEntry { data: word & ~SLOT_TAG, flags: ((word & SLOT_FLAG) >> 1).to_u32() }
+}
+
+/// The address of the object stored under `id`, or 0.
+@inline(always) pub fn ObjectMap.lookup(m: ObjectMap, id: u32) -> u64 needs { std.Unsafe } { m.entry(id).data }
+
+/// The flags stored with `id`, or 0.
+@inline(always) pub fn ObjectMap.lookup_flags(m: ObjectMap, id: u32) -> u32 needs { std.Unsafe } { m.entry(id).flags }
+
+/// What a `wl_iterator_func_t` returns to be called again.
+pub const ITERATOR_CONTINUE: i32 = 1
+
+/// Calls `visit` on every object, client ids first, until it answers false. The map may change
+/// while it is walked.
+pub fn ObjectMap.for_each(m: ObjectMap, visit: MapEntry -> bool) needs { std.Unsafe } {
+    if walk(m.client_entries(), visit) { let _ = walk(m.server_entries(), visit) }
+}
+
+/// Whether every object of `table` was visited.
+priv fn walk(table: Array, visit: MapEntry -> bool) -> bool needs { std.Unsafe } {
+    let i: u64 = 0
+    while i < slot_count(table) {
+        let word = slot(table, i)
+        if word != 0 && word & SLOT_FREE == 0 && !visit(entry_of(word)) { return false }
+        i += 1
+    }
+    true
+}

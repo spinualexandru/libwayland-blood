@@ -1,0 +1,12 @@
+/* The symbols of libwayland-cursor.so.0, exactly those that upstream exports. */
+{
+global:
+	wl_cursor_frame;
+	wl_cursor_frame_and_duration;
+	wl_cursor_image_get_buffer;
+	wl_cursor_theme_destroy;
+	wl_cursor_theme_get_cursor;
+	wl_cursor_theme_load;
+local:
+	*;
+};

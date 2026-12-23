@@ -1,0 +1,34 @@
+namespace wayland.egl
+
+test "a window has its surface and the size for the next buffer" {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            let surface = wayland.client.Surface { proxy: wayland.client.Proxy { at: 4096 } }
+            let w = Window.create(surface, 640, 480)
+            assert w.surface() == surface && w.version() == WINDOW_VERSION
+            assert (w.width(), w.height()) == (640, 480) && (w.dx(), w.dy()) == (0, 0)
+
+            w.resize(30, 40, -5, 6)
+            assert (w.width(), w.height()) == (30, 40) && (w.dx(), w.dy()) == (-5, 6)
+            // An empty window changes nothing.
+            w.resize(0, 40)
+            w.resize(30, -1)
+            assert (w.width(), w.height()) == (30, 40) && (w.dx(), w.dy()) == (-5, 6)
+            w.resize(50, 60)
+            assert (w.width(), w.height()) == (50, 60) && (w.dx(), w.dy()) == (0, 0)
+
+            // The driver says what the surface has.
+            assert (w.attached_width(), w.attached_height()) == (0, 0)
+            w.set_attached_size(30, 40)
+            assert (w.attached_width(), w.attached_height()) == (30, 40)
+            w.destroy()
+        }
+    }
+}
+
+test "there are no empty windows" {
+    provide { std.Unsafe, wayland.C } {
+        let surface = wayland.client.Surface { proxy: wayland.client.Proxy { at: 4096 } }
+        for (width, height) in [(0i32, 1i32), (1, 0), (-1, 1), (1, -1)] { assert Window.create(surface, width, height).is_null() }
+    }
+}

@@ -1,0 +1,85 @@
+// Calls C code through function pointers: callbacks, dispatchers and message handlers.
+namespace wayland
+
+/// Calls through C function pointers. `f` is the address of the function.
+pub shareable extern service Call {
+    /// `wl_iterator_func_t`.
+    @indirect fn iterate(f: u64, element: u64, data: u64, flags: u32) -> i32;
+    /// `wl_dispatcher_func_t`.
+    @indirect fn dispatch(f: u64, implementation: u64, target: u64, opcode: u32, message: Message, args: u64) -> i32;
+
+    /// `wl_notify_func_t`.
+    @indirect fn notify(f: u64, listener: u64, data: u64);
+    /// `wl_event_loop_fd_func_t`.
+    @indirect fn on_fd(f: u64, fd: i32, mask: u32, data: u64) -> i32;
+    /// `wl_event_loop_timer_func_t`.
+    @indirect fn on_timer(f: u64, data: u64) -> i32;
+    /// `wl_event_loop_signal_func_t`.
+    @indirect fn on_signal(f: u64, signal: i32, data: u64) -> i32;
+    /// `wl_event_loop_idle_func_t`.
+    @indirect fn on_idle(f: u64, data: u64);
+    /// `wl_protocol_logger_func_t`.
+    @indirect fn on_message(f: u64, data: u64, direction: u32, mut message: wayland.server.LoggedMessage);
+    /// `wl_display_global_filter_func_t`.
+    @indirect fn filter(f: u64, client: u64, global: u64, data: u64) -> bool;
+    /// `wl_global_bind_func_t`.
+    @indirect fn bind(f: u64, client: u64, data: u64, version: u32, id: u32);
+    /// `wl_client_for_each_resource_iterator_func_t`.
+    @indirect fn visit(f: u64, resource: u64, data: u64) -> i32;
+    /// `wl_resource_destroy_func_t`, `wl_global_withdrawn_func_t` and `wl_user_data_destroy_func_t`.
+    @indirect fn release(f: u64, what: u64);
+
+    // Message handlers by argument count: `void (*)(void *data, void *target, ...)`.
+    @indirect fn args0(f: u64, data: u64, target: u64);
+    @indirect fn args1(f: u64, data: u64, target: u64, a0: u64);
+    @indirect fn args2(f: u64, data: u64, target: u64, a0: u64, a1: u64);
+    @indirect fn args3(f: u64, data: u64, target: u64, a0: u64, a1: u64, a2: u64);
+    @indirect fn args4(f: u64, data: u64, target: u64, a0: u64, a1: u64, a2: u64, a3: u64);
+    @indirect fn args5(f: u64, data: u64, target: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64);
+    @indirect fn args6(f: u64, data: u64, target: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64);
+    @indirect fn args7(f: u64, data: u64, target: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64);
+    @indirect fn args8(f: u64, data: u64, target: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64);
+    @indirect fn args9(f: u64, data: u64, target: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64);
+    @indirect fn args10(f: u64, data: u64, target: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64, a9: u64);
+    @indirect fn args11(f: u64, data: u64, target: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64, a9: u64, a10: u64);
+    @indirect fn args12(f: u64, data: u64, target: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64, a9: u64, a10: u64, a11: u64);
+    @indirect fn args13(f: u64, data: u64, target: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64, a9: u64, a10: u64, a11: u64, a12: u64);
+    @indirect fn args14(f: u64, data: u64, target: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64, a9: u64, a10: u64, a11: u64, a12: u64, a13: u64);
+    @indirect fn args15(f: u64, data: u64, target: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64, a9: u64, a10: u64, a11: u64, a12: u64, a13: u64, a14: u64);
+    @indirect fn args16(f: u64, data: u64, target: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64, a9: u64, a10: u64, a11: u64, a12: u64, a13: u64, a14: u64, a15: u64);
+    @indirect fn args17(f: u64, data: u64, target: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64, a9: u64, a10: u64, a11: u64, a12: u64, a13: u64, a14: u64, a15: u64, a16: u64);
+    @indirect fn args18(f: u64, data: u64, target: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64, a9: u64, a10: u64, a11: u64, a12: u64, a13: u64, a14: u64, a15: u64, a16: u64, a17: u64);
+    @indirect fn args19(f: u64, data: u64, target: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64, a9: u64, a10: u64, a11: u64, a12: u64, a13: u64, a14: u64, a15: u64, a16: u64, a17: u64, a18: u64);
+    @indirect fn args20(f: u64, data: u64, target: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64, a9: u64, a10: u64, a11: u64, a12: u64, a13: u64, a14: u64, a15: u64, a16: u64, a17: u64, a18: u64, a19: u64);
+}
+
+/// Calls the message handler `f` with `data`, `target` and the first `count` words of `w`. Upstream
+/// does this through libffi. Every wire argument is an integer or a pointer, and the 64-bit C calling
+/// conventions pass each of those in one register or one 8-byte stack slot, so one call per argument
+/// count covers every handler type.
+pub fn call_handler(f: u64, data: u64, target: u64, w: [u64; 20], count: u64) needs { Call } {
+    match count {
+        0 => Call.args0(f, data, target)
+        1 => Call.args1(f, data, target, w[0])
+        2 => Call.args2(f, data, target, w[0], w[1])
+        3 => Call.args3(f, data, target, w[0], w[1], w[2])
+        4 => Call.args4(f, data, target, w[0], w[1], w[2], w[3])
+        5 => Call.args5(f, data, target, w[0], w[1], w[2], w[3], w[4])
+        6 => Call.args6(f, data, target, w[0], w[1], w[2], w[3], w[4], w[5])
+        7 => Call.args7(f, data, target, w[0], w[1], w[2], w[3], w[4], w[5], w[6])
+        8 => Call.args8(f, data, target, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7])
+        9 => Call.args9(f, data, target, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8])
+        10 => Call.args10(f, data, target, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9])
+        11 => Call.args11(f, data, target, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10])
+        12 => Call.args12(f, data, target, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11])
+        13 => Call.args13(f, data, target, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12])
+        14 => Call.args14(f, data, target, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13])
+        15 => Call.args15(f, data, target, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14])
+        16 => Call.args16(f, data, target, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15])
+        17 => Call.args17(f, data, target, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15], w[16])
+        18 => Call.args18(f, data, target, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15], w[16], w[17])
+        19 => Call.args19(f, data, target, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15], w[16], w[17], w[18])
+        20 => Call.args20(f, data, target, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15], w[16], w[17], w[18], w[19])
+        _ => {}
+    }
+}

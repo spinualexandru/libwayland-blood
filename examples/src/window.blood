@@ -1,0 +1,241 @@
+/// A window with rings around the pointer. Escape ends the program, and so does closing the window.
+namespace wayland.examples.window
+
+priv const WIDTH: i32 = 320
+priv const HEIGHT: i32 = 240
+/// The bytes of a picture, with four for each pixel.
+priv const PICTURE: u64 = 307_200
+
+/// `MFD_CLOEXEC` and `KEY_ESC` of Linux.
+priv const CLOSE_ON_EXEC: u32 = 1
+priv const ESCAPE: u32 = 1
+
+priv struct Problem { text: str }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call, wayland.cursor.Requests.Live } {
+            try {
+                run()?
+                0
+            } catch {
+                Problem { text } => {
+                    std.sys.Stdio.eprintln("window: $text")
+                    1
+                },
+            }
+        }
+    }
+}
+
+priv fn run() needs { wayland.Native, wayland.cursor.Requests, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let display = wayland.client.Display.connect()
+    if display.is_null() { fail Problem { text: "no compositor is running" } }
+    defer display.disconnect()
+
+    let offer = Offer.of(display)
+    let .Some(compositor) = offer.compositor else { fail Problem { text: "the compositor has no surfaces with version 4" } }
+    let .Some(shm) = offer.shm else { fail Problem { text: "the compositor has no shared memory" } }
+    let .Some(shell) = offer.shell else { fail Problem { text: "the compositor has no windows" } }
+
+    let cursor = arrow(compositor, shm)?
+    defer cursor.theme.destroy()
+
+    let surface = compositor.create_surface()
+    let shell_surface = shell.get_xdg_surface(surface)
+    let toplevel = shell_surface.get_toplevel()
+    toplevel.set_title("Rings")
+    toplevel.set_app_id("wayland.examples.window")
+    toplevel.set_min_size(WIDTH, HEIGHT)
+    toplevel.set_max_size(WIDTH, HEIGHT)
+    // The compositor answers this with the first `configure` event.
+    surface.commit()
+
+    let w = Window { surface, pictures: Picture.pair(shm)?, cursor }
+    while !w.is_closed {
+        let .Some(event) = display.next_event() else { fail Problem { text: "the connection to the compositor failed" } }
+        w.handle(event)
+        if w.is_due && w.pictures.find_index({ p => !p.is_shown }) is .Some(i) { w.show(i) }
+    }
+    toplevel.destroy()
+    shell_surface.destroy()
+    surface.destroy()
+}
+
+/// What a compositor has of the things that this program uses.
+@derive(Copy)
+priv struct Offer {
+    compositor: Option<wayland.client.Compositor> = .None
+    shm: Option<wayland.client.Shm> = .None
+    shell: Option<wayland.examples.client.XdgWmBase> = .None
+}
+
+priv fn Offer.of(display: wayland.client.Display) -> Offer needs { wayland.Native } {
+    let offer = Offer {}
+    let registry = display.get_registry()
+    // The answer to this comes after all the globals.
+    let done = display.sync()
+    while display.next_event() is .Some(event) {
+        if event.proxy == done.proxy { break }
+        let .Some(.Global { name, interface, version }) = wayland.client.RegistryEvent.of(event) else { continue }
+        match interface {
+            "wl_compositor" if version >= 4 => { offer.compositor = .Some(wayland.client.Compositor.bind(registry, name, 4)) },
+            "wl_shm" => { offer.shm = .Some(wayland.client.Shm.bind(registry, name, 1)) },
+            "xdg_wm_base" => { offer.shell = .Some(wayland.examples.client.XdgWmBase.bind(registry, name, 1)) },
+            // Its events tell what it has.
+            "wl_seat" => { let _ = wayland.client.Seat.bind(registry, name, 1) },
+            _ => {},
+        }
+    }
+    done.destroy()
+    registry.destroy()
+    offer
+}
+
+/// A picture in memory that the compositor can read.
+@derive(Copy)
+priv struct Picture {
+    buffer: wayland.client.Buffer
+    /// The address of the first pixel.
+    pixels: u64
+    /// The compositor may still read it.
+    is_shown: bool = false
+}
+
+/// Two pictures: one to draw while the compositor shows the other.
+priv fn Picture.pair(shm: wayland.client.Shm) -> Vec<Picture> needs { wayland.Native } fails { Problem } {
+    let size = 2 * PICTURE
+    let fd = wayland.C.memfd_create(c"rings", CLOSE_ON_EXEC)
+    defer { let _ = wayland.C.close(fd) }
+    if wayland.C.ftruncate(fd, size.to_i64()) != 0 { fail Problem { text: "there is no memory for the pictures" } }
+    let at = wayland.C.mmap(0, size, wayland.PROT_READ_WRITE, wayland.MAP_SHARED, fd, 0)
+    if at == wayland.MAP_FAILED { fail Problem { text: "the memory for the pictures cannot be mapped" } }
+    let pool = shm.create_pool(fd, size.to_i32())
+    let pictures = [
+        Picture {
+            buffer: pool.create_buffer((i * PICTURE).to_i32(), WIDTH, HEIGHT, WIDTH * 4, wayland.client.SHM_FORMAT_XRGB8888)
+            pixels: at + i * PICTURE
+        } for i in 0u64..2
+    ]
+    // The buffers keep the memory.
+    pool.destroy()
+    pictures
+}
+
+@derive(Copy)
+priv struct Arrow {
+    theme: wayland.cursor.Theme
+    surface: wayland.client.Surface
+    image: wayland.cursor.Image
+}
+
+/// The usual pointer from the user's cursor theme, on a surface of its own.
+priv fn arrow(compositor: wayland.client.Compositor, shm: wayland.client.Shm) -> Arrow needs { wayland.Native, wayland.cursor.Requests, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let name = std.sys.Env.var("XCURSOR_THEME") ?? "default"
+    let size = std.num.parse_u64(std.sys.Env.var("XCURSOR_SIZE") ?? "") ?? 24
+    let theme = wayland.cursor.Theme.load(name, size.to_i32(), shm)
+    if theme.is_null() { fail Problem { text: "there is no memory for the cursors" } }
+    let cursor = theme.cursor("left_ptr")
+    if cursor.is_null() { fail Problem { text: "the cursor theme has no arrow" } }
+    let image = cursor.image(0)
+    let surface = compositor.create_surface()
+    surface.attach(.Some(image.buffer()), 0, 0)
+    surface.commit()
+    Arrow { theme, surface, image }
+}
+
+priv struct Window {
+    surface: wayland.client.Surface
+    pictures: Vec<Picture>
+    cursor: Arrow
+    has_pointer: bool = false
+    has_keyboard: bool = false
+    /// Where the pointer is.
+    x: f64 = 160.0
+    y: f64 = 120.0
+    /// The compositor's clock at the last picture, in milliseconds.
+    time: u32 = 0
+    is_configured: bool = false
+    /// It is time for the next picture.
+    is_due: bool = false
+    is_closed: bool = false
+}
+
+priv fn Window.handle(mut w: Window, event: wayland.client.Event) needs { wayland.Native } {
+    if wayland.examples.client.XdgWmBaseEvent.of(event) is .Some(.Ping { serial }) {
+        wayland.examples.client.XdgWmBase { proxy: event.proxy }.pong(serial)
+    } else if wayland.examples.client.XdgSurfaceEvent.of(event) is .Some(.Configure { serial }) {
+        wayland.examples.client.XdgSurface { proxy: event.proxy }.ack_configure(serial)
+        if !w.is_configured { w.is_due = true }
+        w.is_configured = true
+    } else if wayland.examples.client.XdgToplevelEvent.of(event) is .Some(.Close) {
+        w.is_closed = true
+    } else if wayland.client.CallbackEvent.of(event) is .Some(.Done { callback_data }) {
+        event.proxy.destroy()
+        w.time = callback_data
+        w.is_due = true
+    } else if wayland.client.BufferEvent.of(event) is .Some(.Release) {
+        for p in mut w.pictures {
+            if p.buffer.proxy == event.proxy { p.is_shown = false }
+        }
+    } else if wayland.client.SeatEvent.of(event) is .Some(.Capabilities { capabilities }) {
+        let seat = wayland.client.Seat { proxy: event.proxy }
+        if capabilities & wayland.client.SEAT_CAPABILITY_POINTER != 0 && !w.has_pointer {
+            let _ = seat.get_pointer()
+            w.has_pointer = true
+        }
+        if capabilities & wayland.client.SEAT_CAPABILITY_KEYBOARD != 0 && !w.has_keyboard {
+            let _ = seat.get_keyboard()
+            w.has_keyboard = true
+        }
+    } else if wayland.client.PointerEvent.of(event) is .Some(pointer_event) {
+        w.handle_pointer(wayland.client.Pointer { proxy: event.proxy }, pointer_event)
+    } else if wayland.client.KeyboardEvent.of(event) is .Some(.Key { key, .. }) && key == ESCAPE {
+        w.is_closed = true
+    } else {
+        event.close_fds()
+    }
+}
+
+priv fn Window.handle_pointer(mut w: Window, pointer: wayland.client.Pointer, event: wayland.client.PointerEvent) needs { wayland.Native } {
+    match event {
+        .Enter { serial, surface_x, surface_y, .. } => {
+            let image = w.cursor.image
+            pointer.set_cursor(serial, .Some(w.cursor.surface), image.hotspot_x().to_i32(), image.hotspot_y().to_i32())
+            w.x = surface_x.to_f64()
+            w.y = surface_y.to_f64()
+        },
+        .Motion { surface_x, surface_y, .. } => {
+            w.x = surface_x.to_f64()
+            w.y = surface_y.to_f64()
+        },
+        _ => {},
+    }
+}
+
+/// Draws a picture and puts it in the window. The compositor says when it is time for another.
+priv fn Window.show(mut w: Window, i: u64) needs { wayland.Native } {
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let far = std.f64.hypot(x.to_f64() - w.x, y.to_f64() - w.y)
+            wayland.store(w.pictures[i].pixels, ((y * WIDTH + x) * 4).to_u64(), ring_color(far, w.time))
+        }
+    }
+    let _ = w.surface.frame()
+    w.surface.attach(.Some(w.pictures[i].buffer), 0, 0)
+    w.surface.damage_buffer(0, 0, WIDTH, HEIGHT)
+    w.surface.commit()
+    w.pictures[i].is_shown = true
+    w.is_due = false
+}
+
+/// The color `far` pixels from the pointer, in the bytes of `SHM_FORMAT_XRGB8888`. The rings move
+/// out as time goes on.
+priv fn ring_color(far: f64, time: u32) -> u32 {
+    let wave = 0.5 + 0.5 * std.f64.cos(far / 9.0 - time.to_f64() / 160.0)
+    let light = wave / (1.0 + far / 120.0)
+    let red = 16.0 + 239.0 * light
+    let green = 24.0 + 140.0 * light
+    let blue = 72.0 + 60.0 * light
+    red.to_u32() << 16 | green.to_u32() << 8 | blue.to_u32()
+}

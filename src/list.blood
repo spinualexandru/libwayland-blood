@@ -1,0 +1,69 @@
+// Port of the wl_list half of libwayland's src/wayland-util.c.
+namespace wayland
+
+/// `struct wl_list`: one link of a circular, doubly linked list. The list's head is a link of its
+/// own, and every element embeds one, so linking and unlinking never allocate.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct List { pub at: u64 }
+
+pub const LIST_SIZE: u64 = 16
+
+@inline(always) pub fn List.prev(l: List) -> List needs { std.Unsafe } { List { at: load(l.at, 0) } }
+@inline(always) pub fn List.set_prev(l: List, to: List) needs { std.Unsafe } { store(l.at, 0, to.at) }
+@inline(always) pub fn List.next(l: List) -> List needs { std.Unsafe } { List { at: load(l.at, 8) } }
+@inline(always) pub fn List.set_next(l: List, to: List) needs { std.Unsafe } { store(l.at, 8, to.at) }
+
+/// Makes `l` the head of an empty list, or a link that is safe to remove.
+@inline(always)
+pub fn List.init(l: List) needs { std.Unsafe } {
+    l.set_prev(l)
+    l.set_next(l)
+}
+
+/// Puts `elm` right after `l`. Insert after the head to prepend, after `head.prev()` to append.
+@inline(always)
+pub fn List.insert(l: List, elm: List) needs { std.Unsafe } {
+    let after = l.next()
+    elm.set_prev(l)
+    elm.set_next(after)
+    l.set_next(elm)
+    after.set_prev(elm)
+}
+
+/// Unlinks `elm` and clears it, so using it again before another insert faults.
+@inline(always)
+pub fn List.remove(elm: List) needs { std.Unsafe } {
+    let next = elm.next()
+    let prev = elm.prev()
+    prev.set_next(next)
+    next.set_prev(prev)
+    elm.set_next(List { at: 0 })
+    elm.set_prev(List { at: 0 })
+}
+
+/// How many elements the list holds. This walks the list.
+pub fn List.len(l: List) -> u64 needs { std.Unsafe } {
+    let count: u64 = 0
+    let e = l.next()
+    while e != l {
+        e = e.next()
+        count += 1
+    }
+    count
+}
+
+@inline(always) pub fn List.is_empty(l: List) -> bool needs { std.Unsafe } { l.next() == l }
+
+/// Moves every element of `other` to the front of `l`. `other` must be initialized again before
+/// it is used.
+pub fn List.insert_list(l: List, other: List) needs { std.Unsafe } {
+    if other.is_empty() { return }
+    let first = other.next()
+    let last = other.prev()
+    let after = l.next()
+    first.set_prev(l)
+    last.set_next(after)
+    after.set_prev(last)
+    l.set_next(first)
+}

@@ -1,0 +1,12 @@
+prefix=@prefix@
+includedir=${prefix}/include
+libdir=@libdir@
+
+datarootdir=${prefix}/share
+pkgdatadir=${pc_sysrootdir}${datarootdir}/wayland
+
+Name: Wayland Client
+Description: Wayland client side library
+Version: 1.26.90
+Libs: -L${libdir} -lwayland-client -lm
+Cflags: -I${includedir}

@@ -1,0 +1,8 @@
+/// Programs that use the `wayland` package: two clients, and a compositor for them.
+Package {
+    name: "wayland.examples"
+    src: "src"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "wayland", allow_ffi: true }]
+    ffi: Ffi {}
+}

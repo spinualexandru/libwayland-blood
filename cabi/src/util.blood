@@ -1,0 +1,52 @@
+// The C entry points of wayland-util.h.
+namespace wayland.cabi
+
+@export("wl_list_init")
+pub fn wl_list_init(list: wayland.List) {
+    provide { std.Unsafe } { list.init() }
+}
+
+@export("wl_list_insert")
+pub fn wl_list_insert(list: wayland.List, elm: wayland.List) {
+    provide { std.Unsafe } { list.insert(elm) }
+}
+
+@export("wl_list_remove")
+pub fn wl_list_remove(elm: wayland.List) {
+    provide { std.Unsafe } { elm.remove() }
+}
+
+@export("wl_list_length")
+pub fn wl_list_length(list: wayland.List) -> i32 {
+    provide { std.Unsafe } { list.len().to_i32() }
+}
+
+@export("wl_list_empty")
+pub fn wl_list_empty(list: wayland.List) -> i32 {
+    provide { std.Unsafe } { truth(list.is_empty()) }
+}
+
+@export("wl_list_insert_list")
+pub fn wl_list_insert_list(list: wayland.List, other: wayland.List) {
+    provide { std.Unsafe } { list.insert_list(other) }
+}
+
+@export("wl_array_init")
+pub fn wl_array_init(array: wayland.Array) {
+    provide { std.Unsafe } { array.init() }
+}
+
+@export("wl_array_release")
+pub fn wl_array_release(array: wayland.Array) {
+    provide { std.Unsafe, wayland.C } { array.release() }
+}
+
+@export("wl_array_add")
+pub fn wl_array_add(array: wayland.Array, size: u64) -> u64 {
+    provide { std.Unsafe, wayland.C } { array.add(size) }
+}
+
+@export("wl_array_copy")
+pub fn wl_array_copy(array: wayland.Array, source: wayland.Array) -> i32 {
+    provide { std.Unsafe, wayland.C } { status(array.copy_from(source)) }
+}

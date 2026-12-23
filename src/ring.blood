@@ -1,0 +1,206 @@
+// Port of wl_ring_buffer in libwayland's src/connection.c.
+namespace wayland
+
+/// `struct wl_ring_buffer`: bytes between `tail` and `head`, which only ever grow and wrap into a
+/// storage of `1 << size_bits` bytes.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Ring { pub at: u64 }
+
+priv const RING_SIZE: u64 = 32
+
+/// A buffer starts at 4096 bytes, which holds the largest message.
+priv const DEFAULT_SIZE_BITS: u32 = 12
+pub const DEFAULT_BUFFER_SIZE: u64 = 4096
+
+/// `E2BIG`: the data does not fit a bounded buffer.
+pub const E2BIG: i32 = 7
+
+@inline(always) priv fn Ring.data(r: Ring) -> u64 needs { std.Unsafe } { load(r.at, 0) }
+@inline(always) priv fn Ring.set_data(r: Ring, p: u64) needs { std.Unsafe } { store(r.at, 0, p) }
+@inline(always) pub fn Ring.head(r: Ring) -> u64 needs { std.Unsafe } { load(r.at, 8) }
+@inline(always) priv fn Ring.set_head(r: Ring, n: u64) needs { std.Unsafe } { store(r.at, 8, n) }
+@inline(always) pub fn Ring.tail(r: Ring) -> u64 needs { std.Unsafe } { load(r.at, 16) }
+@inline(always) priv fn Ring.set_tail(r: Ring, n: u64) needs { std.Unsafe } { store(r.at, 16, n) }
+@inline(always) priv fn Ring.size_bits(r: Ring) -> u32 needs { std.Unsafe } { load(r.at, 24) }
+@inline(always) priv fn Ring.set_size_bits(r: Ring, bits: u32) needs { std.Unsafe } { store(r.at, 24, bits) }
+/// The size limit as a power of two, or 0 for none.
+@inline(always) priv fn Ring.max_size_bits(r: Ring) -> u32 needs { std.Unsafe } { load(r.at, 28) }
+@inline(always) pub fn Ring.set_max_size_bits(r: Ring, bits: u32) needs { std.Unsafe } { store(r.at, 28, bits) }
+
+@inline(always) priv fn Ring.capacity(r: Ring) -> u64 needs { std.Unsafe } { 1 << r.size_bits().to_u64() }
+@inline(always) priv fn Ring.wrap(r: Ring, i: u64) -> u64 needs { std.Unsafe } { i & (r.capacity() - 1) }
+
+/// How many bytes are waiting.
+@inline(always) pub fn Ring.len(r: Ring) -> u64 needs { std.Unsafe } { r.head() - r.tail() }
+/// The address of the oldest byte.
+@inline(always) pub fn Ring.front(r: Ring) -> u64 needs { std.Unsafe } { r.data() + r.wrap(r.tail()) }
+/// Counts `n` bytes written behind the head as part of the buffer.
+@inline(always) pub fn Ring.produce(r: Ring, n: u64) needs { std.Unsafe } { r.set_head(r.head() + n) }
+/// Drops the `n` oldest bytes.
+@inline(always) pub fn Ring.consume(r: Ring, n: u64) needs { std.Unsafe } { r.set_tail(r.tail() + n) }
+
+pub fn Ring.release(r: Ring) needs { std.Unsafe, C } { C.free(r.data()) }
+
+/// Appends `size` bytes from `from`. The room must be there: see [[Ring.reserve]].
+pub fn Ring.put(r: Ring, from: u64, size: u64) needs { std.Unsafe, C } {
+    if size == 0 { return }
+    let at = r.wrap(r.head())
+    let first = std.num.min(r.capacity() - at, size)
+    let _ = C.memcpy(r.data() + at, from, first)
+    if size > first { let _ = C.memcpy(r.data(), from + first, size - first) }
+    r.produce(size)
+}
+
+/// Copies the `size` oldest bytes to `to` and leaves them in the buffer.
+pub fn Ring.peek(r: Ring, to: u64, size: u64) needs { std.Unsafe, C } {
+    if size == 0 { return }
+    let at = r.wrap(r.tail())
+    let first = std.num.min(r.capacity() - at, size)
+    let _ = C.memcpy(to, r.data() + at, first)
+    if size > first { let _ = C.memcpy(to + first, r.data(), size - first) }
+}
+
+/// Free space behind a ring's head, to write one message into. The ring counts it as its own once
+/// [[Ring.produce]] says so. Positions are multiples of four, so a word never wraps.
+@derive(Copy)
+pub struct Room {
+    data: u64
+    /// Turns a position into an offset into the storage.
+    mask: u64
+    pub next: u64
+    end: u64
+}
+
+/// The next `size` bytes behind the head, which must be free: see [[Ring.reserve]].
+pub fn Ring.room(r: Ring, size: u64) -> Room needs { std.Unsafe } {
+    let head = r.head()
+    assert head & 3 == 0
+    Room { data: r.data(), mask: r.capacity() - 1, next: head, end: head + size }
+}
+
+/// Writes a word. False means that it does not fit.
+@inline
+pub fn Room.put(mut to: Room, word: u32) -> bool needs { std.Unsafe } {
+    if to.next >= to.end { return false }
+    store(to.data, to.next & to.mask, word)
+    to.next += 4
+    true
+}
+
+/// Writes `size` bytes from `from`, and zeros up to the next whole word. False means that they do
+/// not fit.
+pub fn Room.put_bytes(mut to: Room, from: u64, size: u32) -> bool needs { std.Unsafe, C } {
+    if size == 0 { return true }
+    let padded = padded_size(size)
+    if padded > to.end - to.next { return false }
+    store<u32>(to.data, (to.next + padded - 4) & to.mask, 0)
+    let at = to.next & to.mask
+    let first = std.num.min(to.mask + 1 - at, size.to_u64())
+    let _ = C.memcpy(to.data + at, from, first)
+    if size.to_u64() > first { let _ = C.memcpy(to.data, from + first, size.to_u64() - first) }
+    to.next += padded
+    true
+}
+
+/// `size` rounded up to whole words.
+@inline(always) pub fn padded_size(size: u32) -> u64 { (size.to_u64() + 3) & ~3 }
+
+/// Points one or two `struct iovec`s at the free space and returns how many.
+@inline(always) pub fn Ring.put_iov(r: Ring, iov: u64) -> u64 needs { std.Unsafe } { r.spans(iov, r.wrap(r.head()), r.wrap(r.tail())) }
+
+/// Points one or two `struct iovec`s at the waiting bytes and returns how many.
+@inline(always) pub fn Ring.get_iov(r: Ring, iov: u64) -> u64 needs { std.Unsafe } { r.spans(iov, r.wrap(r.tail()), r.wrap(r.head())) }
+
+/// The stretch of storage from `from` to `to`, split where it wraps.
+priv fn Ring.spans(r: Ring, iov: u64, from: u64, to: u64) -> u64 needs { std.Unsafe } {
+    let data = r.data()
+    store(iov, 0, data + from)
+    if from < to {
+        store(iov, 8, to - from)
+        return 1
+    }
+    store(iov, 8, r.capacity() - from)
+    if to == 0 { return 1 }
+    store(iov, 16, data)
+    store(iov, 24, to)
+    2
+}
+
+/// The smallest power of two that holds `size` bytes, from the default size up. 0 bytes stands for
+/// no limit and gives 0.
+pub fn size_bits_for(size: u64) -> u32 {
+    if size == 0 { return 0 }
+    let bits = DEFAULT_SIZE_BITS
+    while bits < 63 && (1u64 << bits.to_u64()) < size { bits += 1 }
+    bits
+}
+
+/// The power of two the storage should have for `size` bytes, within the buffer's limit.
+priv fn Ring.fit(r: Ring, size: u64) -> u32 needs { std.Unsafe } {
+    let bits = std.num.max(size_bits_for(size), DEFAULT_SIZE_BITS)
+    let most = r.max_size_bits()
+    if most > 0 { std.num.min(bits, most) } else { bits }
+}
+
+/// Whether a bounded buffer is as full as it may get.
+pub fn Ring.is_full(r: Ring) -> bool needs { std.Unsafe } {
+    let size = r.len() + 1
+    size >= (1u64 << r.fit(size).to_u64())
+}
+
+/// Makes room for `size` more bytes, growing or shrinking the storage to fit. False sets `errno`
+/// and leaves the buffer as it was.
+pub fn Ring.reserve(r: Ring, size: u64) -> bool needs { std.Unsafe, C } {
+    let used = r.len()
+    let bits = r.fit(used + size)
+    let capacity: u64 = 1 << bits.to_u64()
+    if used + size > capacity {
+        log(c"Data too big for buffer (%zu + %zu > %zu).\n", used, size, capacity)
+        set_errno(E2BIG)
+        return false
+    }
+    if bits == r.size_bits() { return true }
+
+    let data = zalloc(capacity)
+    if data == 0 { return false }
+    // The socket may have taken a part of a word. The bytes keep their place in theirs, so that the
+    // head stays where [[Ring.room]] can write whole ones.
+    let old = r.data()
+    let from = r.wrap(r.tail())
+    let first = std.num.min(r.capacity() - from, used)
+    let start = r.tail() & 3
+    r.set_data(data)
+    r.set_size_bits(bits)
+    r.set_head(start)
+    r.set_tail(start)
+    r.put(old + from, first)
+    r.put(old, used - first)
+    C.free(old)
+    true
+}
+
+/// Appends a descriptor. The room must be there. The storage's size is a multiple of four, so a
+/// descriptor never wraps.
+pub fn Ring.put_fd(r: Ring, fd: i32) needs { std.Unsafe } {
+    store(r.data(), r.wrap(r.head()), fd)
+    r.produce(4)
+}
+
+/// Takes the oldest descriptor, if there is one.
+pub fn Ring.take_fd(r: Ring) -> Option<i32> needs { std.Unsafe } {
+    if r.len() == 0 { return .None }
+    let fd: i32 = load(r.front(), 0)
+    r.consume(4)
+    .Some(fd)
+}
+
+/// Closes the oldest descriptors in a buffer of `int`s, at most `max` of them unless `max` is 0.
+pub fn Ring.close_fds(r: Ring, max: u64) needs { std.Unsafe, C } {
+    let have = r.len() / 4
+    let count = if max > 0 { std.num.min(max, have) } else { have }
+    for i in 0..count {
+        let _ = C.close(load(r.data(), r.wrap(r.tail() + i * 4)))
+    }
+    r.consume(count * 4)
+}

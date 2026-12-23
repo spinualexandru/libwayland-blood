@@ -1,0 +1,26 @@
+/// libwayland in Blood: the client, server, cursor and EGL libraries over one shared core.
+///
+/// `native/globals.c` holds the process-wide state and the variadic log functions, which Blood
+/// cannot express. The C ABI is in the nested `wayland.cabi` package, and `wayland.scanner` is the
+/// `wayland-scanner` program.
+Package {
+    name: "wayland"
+    src: "src"
+    ffi: Ffi {
+        symbols: [
+            "@indirect", "wl_*", "stderr", "__errno_location"
+            "abort", "malloc", "calloc", "realloc", "free", "getenv", "strerror", "atoi"
+            "memcpy", "memset", "strlen", "strcmp", "strdup"
+            "close", "sendmsg", "socketpair", "accept", "accept4", "getsockopt", "epoll_create"
+            "connect", "ppoll", "strtol", "unsetenv", "pthread_mutex_*", "pthread_cond_*"
+            "read", "epoll_ctl", "epoll_wait", "timerfd_create", "timerfd_settime"
+            "signalfd", "sigemptyset", "sigaddset", "sigprocmask", "write", "eventfd", "snprintf"
+            "open", "flock", "lstat", "fstat", "unlink", "bind", "listen"
+            "sigaction", "raise", "fcntl", "mmap", "mremap", "munmap"
+            "memfd_create", "mkostemp", "posix_fallocate", "ftruncate"
+            "pthread_once", "pthread_key_create", "pthread_getspecific", "pthread_setspecific"
+            "clock_gettime", "gettid", "fwrite", "fileno", "isatty"
+        ]
+        common: Link { c_sources: ["native/globals.c", "native/wayland-protocol.c"], include_dirs: ["cabi/include"] }
+    }
+}

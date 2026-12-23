@@ -1,0 +1,29 @@
+/// Lists what the running compositor offers.
+namespace wayland.examples.globals
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { run() }
+    }
+}
+
+priv fn run() -> u8 needs { wayland.Native, std.sys.Stdio } {
+    let display = wayland.client.Display.connect()
+    if display.is_null() {
+        std.sys.Stdio.eprintln("globals: no compositor is running")
+        return 1
+    }
+    defer display.disconnect()
+
+    let registry = display.get_registry()
+    defer registry.destroy()
+    // The answer to this comes after all the globals.
+    let done = display.sync()
+    defer done.destroy()
+    let lines: Vec<str> = []
+    while display.next_event() is .Some(event) {
+        if event.proxy == done.proxy { break }
+        if wayland.client.RegistryEvent.of(event) is .Some(.Global { name, interface, version }) { lines.push("$name: $interface, version $version\n") }
+    }
+    if display.error() != 0 || (try std.sys.Stdio.write_out(std.text.join(lines, ""))).is_err() { 1 } else { 0 }
+}

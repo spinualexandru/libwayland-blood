@@ -1,0 +1,25 @@
+namespace wayland
+
+test "fixed-point numbers have eight bits after the point" {
+    let exact: [(f64, i32); 8] = [(0.0, 0), (1.0, 256), (-1.0, -256), (0.00390625, 1), (0.5, 128), (-0.75, -192), (8388607.99609375, std.i32.MAX), (-8388608.0, std.i32.MIN)]
+    for (number, raw) in exact {
+        assert Fixed.from_f64(number).raw == raw && Fixed { raw }.to_f64() == number
+    }
+    // The nearest one, and away from zero between two.
+    let rounded: [(f64, i32); 5] = [(0.001, 0), (0.002, 1), (0.001953125, 1), (-0.001953125, -1), (-0.0019, 0)]
+    for (number, raw) in rounded { assert Fixed.from_f64(number).raw == raw }
+    for (raw, whole) in [(255i32, 0i32), (256, 1), (-255, 0), (-257, -1), (std.i32.MAX, 8388607)] { assert Fixed { raw }.to_i32() == whole }
+    assert Fixed.from_i32(-3).raw == -768 && Fixed.from_i32(8388607).to_i32() == 8388607
+}
+
+test "times add up and subtract" {
+    let t = Timespec { sec: 5, nsec: 999_000_000 }
+    assert t.add_ms(0) == t && t.add_ms(1) == Timespec { sec: 6, nsec: 0 } && t.add_ms(2500) == Timespec { sec: 8, nsec: 499_000_000 }
+    assert t.add(Timespec { sec: 1, nsec: 1_000_000 }) == Timespec { sec: 7, nsec: 0 }
+    assert t.add(Timespec { sec: 1, nsec: 999_999 }) == Timespec { sec: 6, nsec: 999_999_999 }
+    assert t.sub_saturating(Timespec { sec: 4, nsec: 999_500_000 }) == Timespec { sec: 0, nsec: 999_500_000 }
+    assert t.sub_saturating(Timespec { sec: 6, nsec: 0 }) == Timespec { sec: 0, nsec: 0 }
+    assert t.ms_since(Timespec { sec: 5, nsec: 0 }) == 999 && t.ms_since(Timespec { sec: 3, nsec: 999_500_000 }) == 1999
+    // Rounded down, also below zero.
+    assert t.ms_since(Timespec { sec: 5, nsec: 999_000_001 }) == -1
+}

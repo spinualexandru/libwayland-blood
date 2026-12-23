@@ -1,0 +1,122 @@
+// The C entry points for event loops and signals in wayland-server-core.h.
+namespace wayland.cabi
+
+@export("wl_event_loop_create")
+pub fn wl_event_loop_create() -> wayland.server.EventLoop {
+    provide { std.Unsafe, wayland.C } { wayland.server.EventLoop.create() }
+}
+
+@export("wl_event_loop_destroy")
+pub fn wl_event_loop_destroy(event_loop: wayland.server.EventLoop) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { event_loop.destroy() }
+    }
+}
+
+@export("wl_event_loop_add_fd")
+pub fn wl_event_loop_add_fd(event_loop: wayland.server.EventLoop, fd: i32, mask: u32, func: u64, data: u64) -> wayland.server.EventSource {
+    provide { std.Unsafe, wayland.C } { event_loop.add_fd(fd, mask, func, data) }
+}
+
+@export("wl_event_source_fd_update")
+pub fn wl_event_source_fd_update(source: wayland.server.EventSource, mask: u32) -> i32 {
+    provide { std.Unsafe, wayland.C } { source.fd_update(mask) }
+}
+
+@export("wl_event_loop_add_timer")
+pub fn wl_event_loop_add_timer(event_loop: wayland.server.EventLoop, func: u64, data: u64) -> wayland.server.EventSource {
+    provide { std.Unsafe, wayland.C } { event_loop.add_timer(func, data) }
+}
+
+@export("wl_event_source_timer_update")
+pub fn wl_event_source_timer_update(source: wayland.server.EventSource, delay: i32) -> i32 {
+    provide { std.Unsafe, wayland.C } { status(source.timer_update(delay)) }
+}
+
+@export("wl_event_loop_add_signal")
+pub fn wl_event_loop_add_signal(event_loop: wayland.server.EventLoop, signal: i32, func: u64, data: u64) -> wayland.server.EventSource {
+    provide { std.Unsafe, wayland.C } { event_loop.add_signal(signal, func, data) }
+}
+
+@export("wl_event_loop_add_idle")
+pub fn wl_event_loop_add_idle(event_loop: wayland.server.EventLoop, func: u64, data: u64) -> wayland.server.EventSource {
+    provide { std.Unsafe, wayland.C } { event_loop.add_idle(func, data) }
+}
+
+@export("wl_event_source_remove")
+pub fn wl_event_source_remove(source: wayland.server.EventSource) -> i32 {
+    provide { std.Unsafe, wayland.C } { source.remove() }
+    0
+}
+
+@export("wl_event_source_check")
+pub fn wl_event_source_check(source: wayland.server.EventSource) {
+    provide { std.Unsafe } { source.check() }
+}
+
+@export("wl_event_loop_dispatch")
+pub fn wl_event_loop_dispatch(event_loop: wayland.server.EventLoop, timeout: i32) -> i32 {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { status(event_loop.dispatch(timeout)) }
+    }
+}
+
+@export("wl_event_loop_dispatch_idle")
+pub fn wl_event_loop_dispatch_idle(event_loop: wayland.server.EventLoop) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { event_loop.dispatch_idle() }
+    }
+}
+
+@export("wl_event_loop_get_fd")
+pub fn wl_event_loop_get_fd(event_loop: wayland.server.EventLoop) -> i32 {
+    provide { std.Unsafe } { event_loop.fd() }
+}
+
+@export("wl_event_loop_add_destroy_listener")
+pub fn wl_event_loop_add_destroy_listener(event_loop: wayland.server.EventLoop, listener: wayland.server.Listener) {
+    provide { std.Unsafe } { event_loop.add_destroy_listener(listener) }
+}
+
+@export("wl_event_loop_get_destroy_listener")
+pub fn wl_event_loop_get_destroy_listener(event_loop: wayland.server.EventLoop, notify: u64) -> wayland.server.Listener {
+    provide { std.Unsafe } { event_loop.destroy_listener(notify) }
+}
+
+@export("wl_signal_emit_mutable")
+pub fn wl_signal_emit_mutable(signal: wayland.server.Signal, data: u64) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { signal.emit_mutable(data) }
+    }
+}
+
+// Upstream's newsignal-test calls these internal functions.
+
+@export("wl_priv_signal_init")
+pub fn wl_priv_signal_init(signal: wayland.server.PrivSignal) {
+    provide { std.Unsafe } { signal.init() }
+}
+
+@export("wl_priv_signal_add")
+pub fn wl_priv_signal_add(signal: wayland.server.PrivSignal, listener: wayland.server.Listener) {
+    provide { std.Unsafe } { signal.add(listener) }
+}
+
+@export("wl_priv_signal_get")
+pub fn wl_priv_signal_get(signal: wayland.server.PrivSignal, notify: u64) -> wayland.server.Listener {
+    provide { std.Unsafe } { signal.get(notify) }
+}
+
+@export("wl_priv_signal_emit")
+pub fn wl_priv_signal_emit(signal: wayland.server.PrivSignal, data: u64) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { signal.emit(data) }
+    }
+}
+
+@export("wl_priv_signal_final_emit")
+pub fn wl_priv_signal_final_emit(signal: wayland.server.PrivSignal, data: u64) {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } { signal.final_emit(data) }
+    }
+}

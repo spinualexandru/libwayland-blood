@@ -1,0 +1,191 @@
+/// Checks that a file has the elements and attributes that protocols are made of. Upstream leaves
+/// this to libxml2.
+namespace wayland.scanner
+
+/// Upstream's description of protocol files, the same as `protocol/wayland.dtd`.
+pub const DTD: str = """
+<!ELEMENT protocol (copyright?, description?, interface+)>
+  <!ATTLIST protocol name CDATA #REQUIRED>
+<!ELEMENT copyright (#PCDATA)>
+<!ELEMENT interface (description?,(request|event|enum)+)>
+  <!ATTLIST interface name CDATA #REQUIRED>
+  <!ATTLIST interface version CDATA #REQUIRED>
+  <!ATTLIST interface frozen CDATA #IMPLIED>
+<!ELEMENT request (description?,arg*)>
+  <!ATTLIST request name CDATA #REQUIRED>
+  <!ATTLIST request type CDATA #IMPLIED>
+  <!ATTLIST request since CDATA #IMPLIED>
+  <!ATTLIST request deprecated-since CDATA #IMPLIED>
+<!ELEMENT event (description?,arg*)>
+  <!ATTLIST event name CDATA #REQUIRED>
+  <!ATTLIST event type CDATA #IMPLIED>
+  <!ATTLIST event since CDATA #IMPLIED>
+  <!ATTLIST event deprecated-since CDATA #IMPLIED>
+<!ELEMENT enum (description?,entry*)>
+  <!ATTLIST enum name CDATA #REQUIRED>
+  <!ATTLIST enum since CDATA #IMPLIED>
+  <!ATTLIST enum bitfield CDATA #IMPLIED>
+<!ELEMENT entry (description?)>
+  <!ATTLIST entry name CDATA #REQUIRED>
+  <!ATTLIST entry value CDATA #REQUIRED>
+  <!ATTLIST entry summary CDATA #IMPLIED>
+  <!ATTLIST entry since CDATA #IMPLIED>
+  <!ATTLIST entry deprecated-since CDATA #IMPLIED>
+<!ELEMENT arg (description?)>
+  <!ATTLIST arg name CDATA #REQUIRED>
+  <!ATTLIST arg type CDATA #REQUIRED>
+  <!ATTLIST arg summary CDATA #IMPLIED>
+  <!ATTLIST arg interface CDATA #IMPLIED>
+  <!ATTLIST arg allow-null CDATA #IMPLIED>
+  <!ATTLIST arg enum CDATA #IMPLIED>
+<!ELEMENT description (#PCDATA)>
+  <!ATTLIST description summary CDATA #REQUIRED>
+"""
+
+/// How often a part of an element's content can be there.
+@derive(Copy)
+priv enum Count {
+    Once
+    Optional
+    Repeated
+    Any
+}
+
+/// One of `names`, `count` times.
+priv struct Part {
+    names: Vec<str>
+    count: Count
+}
+
+priv struct ElementType {
+    name: str
+    /// The content as the DTD writes it.
+    model: str
+    parts: Vec<Part>
+    /// Holds text and no elements.
+    is_text: bool
+    /// The names of the attributes, and whether they have to be there.
+    attributes: Vec<(str, bool)>
+}
+
+/// An element that has started and not ended.
+priv struct OpenElement {
+    line: u64
+    name: str
+    children: Vec<str>
+    has_text: bool
+}
+
+/// Something worth telling that does not stop the scanner.
+pub struct Note {
+    pub line: u64
+    pub text: str
+}
+
+/// Everything about the document that the DTD does not allow.
+pub fn Document.validate(d: Document) -> Vec<Note> {
+    let types = element_types()
+    let notes: Vec<Note> = []
+    let open: Vec<OpenElement> = []
+    for event in d.events {
+        match event {
+            .Open(e) => {
+                if open.len() > 0 { open[open.len() - 1].children.push(e.name.clone()) }
+                open.push(OpenElement { line: e.line, name: e.name.clone(), children: [], has_text: false })
+                if types.find_index({ t => t.name == e.name }) is .Some(i) {
+                    types[i].check_attributes(e, mut notes)
+                } else {
+                    notes.push(Note { line: e.line, text: "unknown element <${e.name}>" })
+                }
+            },
+            .Text(text) => {
+                if !text.trim().is_empty() && open.len() > 0 { open[open.len() - 1].has_text = true }
+            },
+            .Close { .. } => {
+                let .Some(element) = open.try_pop() else { continue }
+                if types.find_index({ t => t.name == element.name }) is .Some(i) {
+                    types[i].check_content(element, mut notes)
+                }
+            },
+        }
+    }
+    notes
+}
+
+priv fn ElementType.check_attributes(t: ElementType, e: Element, mut notes: Vec<Note>) {
+    let line = e.line
+    for a in e.attributes {
+        if !t.attributes.any({ known => known.0 == a.name }) {
+            notes.push(Note { line, text: "<${t.name}> has no attribute \"${a.name}\"" })
+        }
+    }
+    for known in t.attributes {
+        if known.1 && !e.attributes.any({ a => a.name == known.0 }) {
+            notes.push(Note { line, text: "<${t.name}> needs the attribute \"${known.0}\"" })
+        }
+    }
+}
+
+priv fn ElementType.check_content(t: ElementType, element: OpenElement, mut notes: Vec<Note>) {
+    let line = element.line
+    if element.has_text && !t.is_text {
+        notes.push(Note { line, text: "<${t.name}> cannot contain text" })
+    }
+    if !t.allows(element.children) {
+        let children = std.text.join(element.children, ",")
+        notes.push(Note { line, text: "<${t.name}> contains ($children), not ${t.model}" })
+    }
+}
+
+/// Whether an element can have these children. No part of the DTD can start like the one after it,
+/// so each takes as many as it can.
+priv fn ElementType.allows(t: ElementType, children: Vec<str>) -> bool {
+    let at: u64 = 0
+    for part in t.parts {
+        let start = at
+        while at < children.len() && part.names.contains(children[at]) {
+            at += 1
+            if part.count is .Once | .Optional { break }
+        }
+        if at == start && part.count is .Once | .Repeated { return false }
+    }
+    at == children.len()
+}
+
+/// Reads the DTD's `<!ELEMENT name (content)>` and `<!ATTLIST element name type default>`.
+priv fn element_types() -> Vec<ElementType> {
+    let types: Vec<ElementType> = []
+    for declaration in DTD.replace(">", "").split("<!") {
+        let words = declaration.split_whitespace()
+        if words.is_empty() { continue }
+        if words[0] == "ELEMENT" {
+            let model = std.text.join(words.slice(2, words.len()), "")
+            let is_text = model == "(#PCDATA)"
+            let parts = if is_text { [] } else { content_parts(model) }
+            types.push(ElementType { name: words[1].clone(), model, parts, is_text, attributes: [] })
+        } else if types.find_index({ t => t.name == words[1] }) is .Some(i) {
+            types[i].attributes.push((words[2].clone(), words[4] == "#REQUIRED"))
+        }
+    }
+    types
+}
+
+/// The parts of content such as `(description?,(request|event|enum)+)`.
+priv fn content_parts(model: str) -> Vec<Part> {
+    let inside = model[1..model.len() - 1].clone()
+    [content_part(part) for part in inside.split(",")]
+}
+
+priv fn content_part(part: str) -> Part {
+    let count: Count = if part.ends_with("?") {
+        .Optional
+    } else if part.ends_with("+") {
+        .Repeated
+    } else if part.ends_with("*") {
+        .Any
+    } else {
+        .Once
+    }
+    let names = part.replace("?", "").replace("+", "").replace("*", "").replace("(", "").replace(")", "")
+    Part { names: names.split("|"), count }
+}

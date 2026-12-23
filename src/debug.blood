@@ -1,0 +1,239 @@
+// Port of the WAYLAND_DEBUG protocol trace in libwayland's src/connection.c.
+namespace wayland
+
+/// A copy of the NUL-terminated string at `s`.
+pub fn c_bytes(s: u64) -> std.bytes.Bytes needs { C } {
+    let out = std.bytes.Bytes.new()
+    push_c(mut out, s)
+    out
+}
+
+/// Appends the NUL-terminated string at `s`.
+pub fn push_c(mut out: std.bytes.Bytes, s: u64) needs { C } {
+    let len = C.strlen(s)
+    if len == 0 { return }
+    let at = out.len()
+    out.resize(at + len, 0)
+    let room = out.slice_mut(at, at + len)
+    let _ = C.copy_out(mut room, s, len)
+}
+
+/// Whether the NUL-terminated string at `s` is `text`.
+pub fn c_equals(s: u64, text: str) -> bool needs { std.Unsafe } {
+    for i in 0..text.len() {
+        let c = load<u8>(s, i)
+        if c == 0 || c != text.byte(i) { return false }
+    }
+    load<u8>(s, text.len()) == 0
+}
+
+/// Whether the environment variable `name` is a comma-separated list with `token` in it.
+pub fn env_lists(name: std.ffi.CStr, token: str) -> bool needs { C } {
+    let value = C.getenv(name)
+    if value == 0 { return false }
+    let list = c_bytes(value).into_str_lossy()
+    for entry in std.text.split_views(list, ",") {
+        if entry == token { return true }
+    }
+    false
+}
+
+/// Whether the environment variable `name` is set to anything but an empty string.
+priv fn env_is_set(name: std.ffi.CStr) -> bool needs { C } {
+    let value = C.getenv(name)
+    value != 0 && C.strlen(value) > 0
+}
+
+/// Whether `WAYLAND_DEBUG` asks for the messages of `side`, which is `client` or `server`. This
+/// also settles whether the trace is colored: on a terminal, unless `FORCE_COLOR` or `NO_COLOR`
+/// says otherwise.
+pub fn debug_requested(side: str) -> bool needs { std.Unsafe, C } {
+    let wanted = env_lists(c"WAYLAND_DEBUG", side) || env_lists(c"WAYLAND_DEBUG", "1")
+    if wanted && C.isatty(C.fileno(C.stderr_at().read())) != 0 { C.debug_color_at().write(1) }
+    if env_is_set(c"FORCE_COLOR") { C.debug_color_at().write(1) }
+    if env_is_set(c"NO_COLOR") { C.debug_color_at().write(0) }
+    wanted
+}
+
+/// Whether trace lines name the thread. `WAYLAND_DEBUG` is read once per process.
+priv fn debug_threads() -> bool needs { std.Unsafe, C } {
+    if C.debug_tid_at().read() < 0 {
+        C.debug_tid_at().write(if env_lists(c"WAYLAND_DEBUG", "thread_id") { 1 } else { 0 })
+    }
+    C.debug_tid_at().read() != 0
+}
+
+priv const RESET: [u8; 4] = b"\x1b[0m"
+priv const RED: [u8; 5] = b"\x1b[31m"
+priv const GREEN: [u8; 5] = b"\x1b[32m"
+priv const YELLOW: [u8; 5] = b"\x1b[33m"
+priv const BLUE: [u8; 5] = b"\x1b[34m"
+priv const MAGENTA: [u8; 5] = b"\x1b[35m"
+priv const CYAN: [u8; 5] = b"\x1b[36m"
+
+/// What a trace line says about a message besides its contents.
+@derive(Copy)
+pub struct Trace {
+    /// Whether the message goes out rather than comes in.
+    pub sent: bool
+    /// Whether nothing handles the message.
+    pub discarded: bool
+    /// Whether new-id arguments already hold the new objects.
+    pub ids_are_objects: bool
+    /// The C string name of the message's event queue, or 0.
+    pub queue_name: u64
+}
+
+/// Appends the time of day.
+priv fn push_time(mut out: std.bytes.Bytes, color: bool) needs { C } {
+    let now = Timespec.now(CLOCK_REALTIME)
+    if color { out.push_bytes(GREEN) }
+    out.push_byte('[')
+    push_padded(mut out, now.sec / 3600 % 24, 2)
+    out.push_byte(':')
+    push_padded(mut out, now.sec / 60 % 60, 2)
+    out.push_byte(':')
+    push_padded(mut out, now.sec % 60, 2)
+    out.push_byte('.')
+    push_padded(mut out, now.nsec / 1000, 6)
+    out.push_str("] ")
+}
+
+/// Prints that a message to a destroyed object was dropped, with its `fds` descriptors. `known`
+/// says that the object left a note about its events behind.
+pub fn print_discarded(h: Header, known: bool, fds: u32) needs { std.Unsafe, C } {
+    let color = C.debug_color_at().read() != 0
+    let out = std.bytes.Bytes.new()
+    push_time(mut out, color)
+    if color { out.push_bytes(RED) }
+    out.push_str("discarded ")
+    if color { out.push_bytes(BLUE) }
+    out.push_str(if known { "[zombie]" } else { "[unknown]" })
+    if color { out.push_bytes(MAGENTA) }
+    out.push_byte('#')
+    out.push_u64(h.id.to_u64())
+    if color { out.push_bytes(BLUE) }
+    out.push_str(".[event ")
+    out.push_u64(h.opcode.to_u64())
+    out.push_byte(']')
+    if color { out.push_bytes(RESET) }
+    out.push_byte('(')
+    out.push_u64(fds.to_u64())
+    out.push_str(" fd, ")
+    out.push_u64(h.size.to_u64())
+    out.push_str(" byte)\n")
+    let _ = C.fwrite(out, 1, out.len(), C.stderr_at().read())
+}
+
+/// Prints the message to stderr as one trace line.
+pub fn Closure.print(c: Closure, target: Object, trace: Trace) needs { std.Unsafe, C } {
+    let color = C.debug_color_at().read() != 0
+    let out = std.bytes.Bytes.new()
+    push_time(mut out, color)
+
+    if debug_threads() {
+        if color { out.push_bytes(CYAN) }
+        out.push_str("TID#")
+        out.push_i64(C.gettid().to_i64())
+        out.push_byte(' ')
+    }
+
+    if trace.queue_name != 0 {
+        if color { out.push_bytes(YELLOW) }
+        out.push_byte('{')
+        push_c(mut out, trace.queue_name)
+        out.push_str("} ")
+    }
+
+    if color { out.push_bytes(RED) }
+    if trace.discarded { out.push_str("discarded ") }
+    if color { out.push_bytes(RESET) }
+    if trace.sent { out.push_str(" -> ") }
+    if color { out.push_bytes(BLUE) }
+    push_c(mut out, target.interface().name())
+    if color { out.push_bytes(MAGENTA) }
+    out.push_byte('#')
+    out.push_u64(target.id().to_u64())
+    if color { out.push_bytes(CYAN) }
+    out.push_byte('.')
+    push_c(mut out, c.message().name())
+    if color { out.push_bytes(RESET) }
+    out.push_byte('(')
+
+    let s = c.signature()
+    for i in 0..s.count {
+        if i > 0 { out.push_str(", ") }
+        push_argument(mut out, c.arg(i), s.types[i], c.message().type_at(i), trace.ids_are_objects)
+    }
+
+    out.push_byte(')')
+    if color { out.push_bytes(RESET) }
+    out.push_byte('\n')
+    let _ = C.fwrite(out, 1, out.len(), C.stderr_at().read())
+}
+
+priv fn push_argument(mut out: std.bytes.Bytes, arg: Argument, kind: ArgType, interface: Interface, ids_are_objects: bool) needs { std.Unsafe, C } {
+    match kind {
+        .Uint => out.push_u64(arg.word().to_u64())
+        .Int => out.push_i64(arg.int().to_i64())
+        .Fixed => push_fixed(mut out, Fixed { raw: arg.int() })
+        .String => {
+            if arg.address() == 0 { out.push_str("nil") } else {
+                out.push_byte('"')
+                push_c(mut out, arg.address())
+                out.push_byte('"')
+            }
+        }
+        .Object => {
+            if arg.address() == 0 { out.push_str("nil") } else {
+                let object = Object { at: arg.address() }
+                push_c(mut out, object.interface().name())
+                out.push_byte('#')
+                out.push_u64(object.id().to_u64())
+            }
+        }
+        .NewId => {
+            let id = if !ids_are_objects { arg.word() } else if arg.address() == 0 { 0 } else { Object { at: arg.address() }.id() }
+            out.push_str("new id ")
+            if interface.at == 0 { out.push_str("[unknown]") } else { push_c(mut out, interface.name()) }
+            out.push_byte('#')
+            if id == 0 { out.push_str("nil") } else { out.push_u64(id.to_u64()) }
+        }
+        .Array => {
+            out.push_str("array[")
+            out.push_u64(Array { at: arg.address() }.size())
+            out.push_byte(']')
+        }
+        .Fd => {
+            out.push_str("fd ")
+            out.push_i64(arg.int().to_i64())
+        }
+        .End => {}
+    }
+}
+
+/// Appends `n` with at least `width` digits.
+priv fn push_padded(mut out: std.bytes.Bytes, n: i64, width: u64) {
+    let digits: u64 = 1
+    let rest = n / 10
+    while rest > 0 {
+        digits += 1
+        rest /= 10
+    }
+    while digits < width {
+        out.push_byte('0')
+        digits += 1
+    }
+    out.push_i64(n)
+}
+
+/// Appends a fixed-point number with all of its 8 decimals.
+priv fn push_fixed(mut out: std.bytes.Bytes, f: Fixed) {
+    let raw = f.raw.to_i64()
+    if raw < 0 { out.push_byte('-') }
+    let size = if raw < 0 { - raw } else { raw }
+    out.push_i64(size / 256)
+    out.push_byte('.')
+    // 390625 is 10^8 / 256.
+    push_padded(mut out, size % 256 * 390625, 8)
+}
