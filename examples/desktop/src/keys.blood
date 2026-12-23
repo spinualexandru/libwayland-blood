@@ -1,0 +1,22 @@
+/// The letters on a keyboard. The place of each is the code that Linux has for its key.
+namespace desktop
+
+priv const PLAIN: str = "  1234567890-=\u{7f}\tqwertyuiop[]\r asdfghjkl;'` \\zxcvbnm,./ *  "
+priv const SHIFTED: str = "  !@#$%^&*()_+\u{7f}\tQWERTYUIOP{}\r ASDFGHJKL:\"~ |ZXCVBNM<>? *  "
+pub const KEY_SHIFT: u32 = 42
+
+/// What a key means to a program in a terminal.
+pub fn letter(key: u32, is_shift_down: bool) -> Option<u8> {
+    let letters = if is_shift_down { SHIFTED } else { PLAIN }
+    if key.to_u64() >= letters.len() { return .None }
+    if letters.byte(key.to_u64()) == 32 && key != 57 { .None } else { .Some(letters.byte(key.to_u64())) }
+}
+/// The key for a letter, and whether shift has to be down.
+pub fn key_of(letter: u8) -> Option<(u32, bool)> {
+    if letter == 32 { return .Some((57, false)) }
+    for i in 0..PLAIN.len() {
+        if PLAIN.byte(i) == letter { return .Some((i.to_u32(), false)) }
+        if SHIFTED.byte(i) == letter { return .Some((i.to_u32(), true)) }
+    }
+    .None
+}

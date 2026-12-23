@@ -1,0 +1,152 @@
+/// A terminal. It runs a shell and shows what comes back, one line below the other.
+namespace desktop.term
+
+priv const SIZE: f32 = 20.0
+priv const COLUMN: i32 = 12
+priv const ROW: i32 = 27
+priv const PAD: i32 = 16
+/// `O_RDWR | O_NOCTTY | O_CLOEXEC`, `O_NONBLOCK`, `F_SETFL` and `TIOCSWINSZ` of Linux.
+priv const TERMINAL_FLAGS: i32 = 0x80102
+priv const NONBLOCK: i32 = 0x800
+priv const SET_FLAGS: i32 = 4
+priv const SET_SIZE: u64 = 0x5414
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let fonts: Option<desktop.Fonts> = try desktop.Fonts.open()
+    let .Some(fonts) = fonts else { return 1 }
+    provide { std.Unsafe, wayland.C, desktop.System } {
+        provide { wayland.Call } { run(move fonts) }
+    }
+}
+
+priv fn run(move fonts: desktop.Fonts) -> u8 needs { desktop.Native, std.sys.Process } {
+    let .Some(shell) = start() else { return 1 }
+    let t = Terminal { shell, fonts }
+    // The window opens when the shell is ready.
+    let first: Vec<u8> = [0]
+    if desktop.System.read(shell, mut first, 1) != 1 { return 1 }
+    t.take(first[0])
+    let _ = wayland.C.fcntl(shell, SET_FLAGS, NONBLOCK)
+    let .Some(window) = desktop.Window.open("term", 840, 520) else { return 1 }
+    let picture = desktop.Picture {}
+    loop {
+        match window.next() {
+            .Draw { .. } => {
+                let is_new = t.read()
+                if picture.width != window.width || picture.height != window.height {
+                    picture = desktop.Picture.new(window.width, window.height, desktop.BLACK)
+                    // Rows, columns, and the same in pixels.
+                    let rows = ((window.height - 2 * PAD) / ROW).to_u16()
+                    let _ = desktop.System.set_size(shell, SET_SIZE, [rows, ((window.width - 2 * PAD) / COLUMN).to_u16(), 0u16, 0u16])
+                    is_new = true
+                }
+                if is_new {
+                    t.draw(mut picture)
+                    window.show(picture, true)
+                } else {
+                    window.skip()
+                }
+            },
+            .Key { key, is_down } => {
+                if key == desktop.KEY_SHIFT { t.is_shift_down = is_down }
+                if is_down && desktop.letter(key, t.is_shift_down) is .Some(letter) { let _ = desktop.System.write(shell, [letter], 1) }
+            },
+            .Close => return 0,
+            _ => {},
+        }
+    }
+}
+
+/// Starts a shell in a terminal of its own, and returns the other end of that terminal.
+priv fn start() -> Option<i32> needs { desktop.Native, std.sys.Process } {
+    let fd = desktop.System.posix_openpt(TERMINAL_FLAGS)
+    if fd < 0 || desktop.System.grantpt(fd) != 0 || desktop.System.unlockpt(fd) != 0 { return .None }
+    let name: Vec<u8> = Vec.zeroed_u8(64)
+    if desktop.System.ptsname_r(fd, mut name, 64) != 0 { return .None }
+    let end = name.find_index { b => b == 0 } ?? 0
+    let path = std.text.from_utf8_slice(name.view_of()[0..end]) ?? ""
+    // The first process of a session gets the terminal that it opens.
+    let command = std.sys.Command {
+        program: "env", args: ["PS1=$$ ", "sh", "-c", "exec sh -i <$$0 >$$0 2>&1", path], cwd: ""
+        stdout: std.sys.Stream.Null, stderr: std.sys.Stream.Null, timeout_ns: 0
+    }
+    if desktop.start(command) { .Some(fd) } else { .None }
+}
+
+priv struct Terminal {
+    shell: i32
+    fonts: desktop.Fonts
+    lines: Vec<str> = []
+    /// The line at the end, and where the next letter goes.
+    line: Vec<u8> = []
+    column: u64 = 0
+    /// What comes now is a command for a terminal, up to the next letter.
+    is_command: bool = false
+    is_shift_down: bool = false
+}
+
+/// Takes what the shell and its programs have written. This tells whether there was anything.
+priv fn Terminal.read(mut t: Terminal) -> bool needs { desktop.System } {
+    let is_new = false
+    let bytes = Vec.zeroed_u8(4096)
+    loop {
+        let count = desktop.System.read(t.shell, mut bytes, 4096)
+        if count <= 0 { return is_new }
+        is_new = true
+        for i in 0..count.to_u64() { t.take(bytes[i]) }
+    }
+}
+priv fn Terminal.take(mut t: Terminal, byte: u8) {
+    if t.is_command {
+        if byte >= 0x40 && byte != 0x5b { t.is_command = false }
+    } else if byte == 0x1b {
+        t.is_command = true
+    } else if byte == 10 {
+        t.lines.push(std.text.from_utf8_slice(t.line) ?? "")
+        t.line.clear()
+        t.column = 0
+    } else if byte == 13 {
+        t.column = 0
+    } else if byte == 8 {
+        if t.column > 0 { t.column -= 1 }
+    } else if byte >= 32 {
+        if t.column < t.line.len() { t.line[t.column] = byte } else { t.line.push(byte) }
+        t.column += 1
+    }
+}
+
+priv fn Terminal.draw(mut t: Terminal, mut p: desktop.Picture) {
+    p.fill(p.area(), desktop.BLACK)
+    let rows = ((p.height - 2 * PAD) / ROW).to_u64()
+    let all = t.lines.len() + 1
+    let first = if all > rows { all - rows } else { 0 }
+    let y = PAD + 20
+    for i in first..all {
+        let line = if i < t.lines.len() { t.lines[i].clone() } else { std.text.from_utf8_slice(t.line) ?? "" }
+        t.write(mut p, y, line)
+        y += ROW
+    }
+    let x = PAD + t.column.to_i32() * COLUMN
+    p.fill(desktop.Area { x, y: y - ROW - 18, width: COLUMN - 1, height: 23 }, desktop.RED)
+}
+/// Writes a line. What `WAYLAND_DEBUG` prints gets colors: an object with its number, a message, and
+/// what comes with it.
+priv fn Terminal.write(mut t: Terminal, mut p: desktop.Picture, y: i32, line: str) {
+    let x = PAD.to_f32()
+    if line.starts_with("$$ ") {
+        x = p.write(mut t.fonts.mono, SIZE, x, y, "$$ ", desktop.RED)
+        let _ = p.write(mut t.fonts.mono, SIZE, x, y, line[2..line.len()], desktop.BONE)
+        return
+    }
+    let number = line.find("#") ?? line.len()
+    let open = line.find("(") ?? 0
+    if open < number {
+        let _ = p.write(mut t.fonts.mono, SIZE, x, y, line, desktop.SMOKE)
+        return
+    }
+    let dot = number
+    while dot < open && line.byte(dot) != 46 { dot += 1 }
+    x = p.write(mut t.fonts.mono, SIZE, x, y, line[0..std.num.min(dot + 1, open)], desktop.SMOKE)
+    x = p.write(mut t.fonts.mono, SIZE, x, y, line[std.num.min(dot + 1, open)..open], 0xffff_4a60)
+    let _ = p.write(mut t.fonts.mono, SIZE, x, y, line[open..line.len()], desktop.BONE)
+}

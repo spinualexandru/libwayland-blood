@@ -1,0 +1,158 @@
+/// How the compositor makes a picture out of what the clients drew.
+namespace desktop
+
+priv const EDGE: u32 = 0xff7a_1223
+
+/// The clock of the compositor in milliseconds. It goes on when there is a new picture, however long
+/// that took.
+fn Screen.time(s: Screen) -> u32 { (s.frame * 1000 / 60).to_u32() }
+
+/// Goes on by a sixtieth of a second and has the clients draw. It waits for them, so that all windows
+/// have the size and the content that belong to this moment.
+pub fn Screen.advance(mut s: Screen) needs { Native } {
+    s.frame += 1
+    s.listen(0)
+    s.animate()
+    for w in mut s.windows {
+        let width = w.place.width - 2
+        let height = w.place.height - TITLE - 1
+        if !w.is_shown || w.is_leaving || w.width == width && w.height == height { continue }
+        w.toplevel.send_configure(width, height, [])
+        w.shell.send_configure(s.display.next_serial())
+        w.width = width
+        w.height = height
+    }
+    let time = s.time()
+    for c in mut s.canvases {
+        for callback in std.mem.take(mut c.callbacks) {
+            callback.send_done(time)
+            callback.resource.destroy()
+        }
+    }
+    for p in mut s.peers {
+        p.owes = s.display.next_serial()
+        p.shell.send_ping(p.owes)
+    }
+    s.listen(2000)
+}
+
+priv fn Screen.animate(mut s: Screen) needs { Native } {
+    s.field.step(s.windows.find_index({ w => w.is_shown && !w.is_leaving }).is_some())
+    for w in mut s.windows {
+        if w.glide < 1.0 {
+            w.glide = std.f32.min(w.glide + 1.0 / 36.0, 1.0)
+            let t = std.f32.max(w.glide, 0.0)
+            let ease = if t < 0.5 { 4.0 * t * t * t } else { 1.0 - std.f32.pow(2.0 - 2.0 * t, 3.0) / 2.0 }
+            w.place = Area {
+                x: between(w.from.x, w.to.x, ease)
+                y: between(w.from.y, w.to.y, ease)
+                width: between(w.from.width, w.to.width, ease)
+                height: between(w.from.height, w.to.height, ease)
+            }
+        }
+        w.lift = std.f32.clamp(w.lift + if w.is_tiled { -0.03 } else { 0.1 }, 0.0, 1.0)
+        let has_focus = s.focused is .Some(f) && f == w.surface && !w.is_leaving
+        w.focus = std.f32.clamp(w.focus + if has_focus { 0.1 } else { -0.1 }, 0.0, 1.0)
+        if w.is_leaving { w.open -= 1.0 / 24.0 } else if w.is_shown { w.open = std.f32.min(w.open + 1.0 / 30.0, 1.0) }
+    }
+    s.windows.retain { w => !w.is_leaving || w.open > 0.0 }
+}
+priv fn between(a: i32, b: i32, share: f32) -> i32 { std.f32.round(std.f32.lerp(a.to_f32(), b.to_f32(), share)).to_i32() }
+
+/// Draws everything but the pointer.
+pub fn Screen.draw(mut s: Screen) {
+    let places = [w.place for w in s.windows if w.is_shown && !w.is_leaving]
+    s.field.draw(mut s.picture, s.time().to_f32() / 1000.0, places)
+    for i in 0..s.windows.len() {
+        if !s.windows[i].is_shown { continue }
+        let place = s.windows[i].place
+        let pane = s.pane(i)
+        let open = s.windows[i].open
+        if open < 1.0 {
+            // The ink comes fast and then slows down.
+            let share = if s.windows[i].is_leaving { open } else { open * (2.0 - open) }
+            s.picture.develop(pane, place.x, place.y, share, s.windows[i].ink_x, s.windows[i].ink_y)
+        } else {
+            s.picture.shade(place, s.windows[i].lift)
+            s.picture.put(pane, place.x, place.y)
+        }
+    }
+    s.draw_bar()
+}
+/// A window with its title and edges.
+priv fn Screen.pane(mut s: Screen, i: u64) -> Picture {
+    let width = s.windows[i].place.width
+    let height = s.windows[i].place.height
+    let focus = s.windows[i].focus
+    let edge = blend(RULE, EDGE, focus)
+    let pane = Picture.new(width, height, BLACK)
+    pane.fill(Area { width, height: TITLE, ..Area {} }, COAL)
+    pane.fill(Area { x: 0, y: TITLE - 1, width, height: 1 }, RULE)
+    // `line` leaves some space around the text.
+    if focus < 1.0 { pane.put(s.windows[i].label, 12, 0) }
+    if focus > 0.0 { pane.develop(s.windows[i].stamp, 10, 0, focus, 10.0, 18.0) }
+    let _ = pane.write(mut s.fonts.mono, 26.0, (width - 30).to_f32(), 27, "×", ASH)
+    let inside = Area { width: width - 2, height: height - TITLE - 1, ..Area {} }
+    if s.windows[i].is_leaving {
+        pane.put_part(s.windows[i].last, inside, 1, TITLE)
+    } else if s.canvas(s.windows[i].surface) is .Some(c) {
+        pane.put_part(s.canvases[c].picture, inside, 1, TITLE)
+    }
+    pane.outline(pane.area(), edge)
+    pane.round(8.0, edge)
+    pane
+}
+priv fn Screen.draw_bar(mut s: Screen) {
+    let width = s.picture.width
+    s.picture.fill(Area { width, height: BAR, ..Area {} }, BLACK)
+    s.picture.fill(Area { x: 0, y: BAR - 1, width, height: 1 }, RULE)
+    s.picture.put(drop_mark(15, RED), 24, 13)
+    let base: i32 = 31
+    let _ = s.picture.write(mut s.fonts.mono, 20.0, 50.0, base, s.socket, SMOKE)
+    // The names of the windows, in the order in which they came.
+    let x: f32 = 212.0
+    let clients: u64 = 0
+    for c in s.canvases {
+        let .Some(i) = s.window(c.surface) else { continue }
+        if !s.windows[i].is_shown { continue }
+        clients += 1
+        let focus = s.windows[i].focus
+        let end = s.picture.write(mut s.fonts.mono, 20.0, x, base, s.windows[i].title, blend(SMOKE, RED, focus))
+        let line = ((end - x + 12.0) * focus).to_i32()
+        s.picture.fill(Area { x: x.to_i32() - 6, y: BAR - 4, width: line, height: 3 }, RED)
+        x = end + 36.0
+    }
+    let text = if clients == 1 { "1 client" } else { "$clients clients" }
+    let right = width.to_f32() - 24.0 - s.fonts.mono.width(text, 20.0)
+    let _ = s.picture.write(mut s.fonts.mono, 20.0, right, base, text, SMOKE)
+}
+/// Draws the pointer, over everything else.
+pub fn Screen.draw_pointer(mut s: Screen) {
+    let x = s.x.to_i32()
+    let y = s.y.to_i32()
+    if s.cursor is .Some(surface) && s.canvas(surface) is .Some(c) {
+        s.picture.put(s.canvases[c].picture, x - s.hotspot_x, y - s.hotspot_y)
+        return
+    }
+    let is_corner = s.grab is .Stretch { .. } || s.grab is .None && s.under(x, y) is .Some(i) && s.windows[i].is_corner(x, y)
+    let which: u64 = if is_corner { 2 } else if s.is_pressed { 1 } else { 0 }
+    let offset: i32 = if is_corner { 20 } else { 4 }
+    s.picture.put(s.arrows[which], x - offset, y - offset)
+}
+priv fn arrows() -> Vec<Picture> {
+    let arrow: Vec<(f32, f32)> = [(0.0, 0.0), (0.0, 17.0), (4.0, 13.3), (6.7, 19.4), (9.3, 18.3), (6.6, 12.3), (12.0, 12.2)]
+    let both: Vec<(f32, f32)> = [
+        (-7.0, -7.0), (0.0, -7.0), (-2.6, -4.4), (4.4, 2.6), (7.0, 0.0), (7.0, 7.0), (0.0, 7.0), (2.6, 4.4), (-4.4, -2.6), (-7.0, 0.0)
+    ]
+    [with_edge(arrow, 4.0, 1.75, BONE), with_edge(arrow, 4.0, 1.75, RED), with_edge(both, 20.0, 1.7, BONE)]
+}
+/// A shape with a black line around it.
+priv fn with_edge(corners: [(f32, f32)], middle: f32, scale: f32, color: u32) -> Picture {
+    let p = Picture.new(42, 44, 0)
+    for i in 0..12i32 {
+        let turn = i.to_f32() * std.f32.TAU / 12.0
+        p.polygon(corners, middle + 2.4 * std.f32.cos(turn), middle + 2.4 * std.f32.sin(turn), scale, BLACK)
+    }
+    p.polygon(corners, middle, middle, scale, color)
+    p
+}

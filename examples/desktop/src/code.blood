@@ -1,0 +1,172 @@
+/// Shows a source file. The wheel moves the text, and the line under the pointer is marked.
+namespace desktop.code
+
+priv const SIZE: f32 = 20.0
+priv const ROW: i32 = 27
+priv const PAD: i32 = 16
+/// Where the text starts, to the right of the numbers.
+priv const LEFT: i32 = 78
+
+/// What blood-lang.org has for names, functions, types and values. Keywords are red there.
+priv const NAME: u32 = 0xffe8_e6e0
+priv const FUNCTION: u32 = 0xffff_ffff
+priv const TYPE: u32 = 0xffa8_a195
+priv const VALUE: u32 = 0xffd1_bc8c
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("Usage: code FILE")
+        return 1
+    }
+    try {
+        let bytes = std.sys.Fs.read(args[0])?
+        let page = Page { fonts: desktop.Fonts.open()? }
+        for line in (std.text.from_utf8_slice(bytes) ?? "").trim_end().split("\n") { page.lines.push(words(line)) }
+        let path = args[0].split("/")
+        provide { std.Unsafe, wayland.C, desktop.System } {
+            provide { wayland.Call } { run(path[path.len() - 1], move page) }
+        }
+    } catch {
+        std.sys.IoError { kind, path, .. } => {
+            std.sys.Stdio.eprintln("code: $path: ${kind.message()}")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("code: a font is damaged")
+            1
+        },
+    }
+}
+
+priv fn run(title: str, move page: Page) -> u8 needs { desktop.Native } {
+    let .Some(window) = desktop.Window.open(title, 1100, 700) else { return 1 }
+    let picture = desktop.Picture {}
+    loop {
+        match window.next() {
+            .Draw { .. } => {
+                if picture.width != window.width || picture.height != window.height {
+                    picture = desktop.Picture.new(window.width, window.height, desktop.BLACK)
+                    page.scroll(0.0, picture.height)
+                }
+                let is_moving = page.step()
+                page.draw(mut picture)
+                window.show(picture, is_moving)
+            },
+            .Scroll { by } => {
+                page.scroll(by, picture.height)
+                window.redraw()
+            },
+            .Move { y, .. } => {
+                page.pointer = .Some(y.to_i32())
+                window.redraw()
+            },
+            .Leave => {
+                page.pointer = .None
+                window.redraw()
+            },
+            .Close => return 0,
+            _ => {},
+        }
+    }
+}
+
+priv struct Word { text: str, color: u32 }
+
+priv struct Page {
+    fonts: desktop.Fonts
+    lines: Vec<Vec<Word>> = []
+    /// How many pixels are above the window, and how many there will be soon.
+    top: f32 = 0.0
+    goal: f32 = 0.0
+    pointer: Option<i32> = .None
+}
+
+priv fn Page.height(p: Page) -> i32 { p.lines.len().to_i32() * ROW + 2 * PAD }
+priv fn Page.scroll(mut p: Page, by: f32, height: i32) {
+    p.goal = std.f32.clamp(p.goal + by, 0.0, std.num.max(p.height() - height, 0).to_f32())
+}
+/// Follows the wheel softly. This tells whether there is still a way to go.
+priv fn Page.step(mut p: Page) -> bool {
+    p.top += (p.goal - p.top) * 0.2
+    let rest = std.f32.max(p.goal - p.top, p.top - p.goal)
+    if rest < 0.5 { p.top = p.goal }
+    rest >= 0.5
+}
+
+priv fn Page.draw(mut p: Page, mut picture: desktop.Picture) {
+    picture.fill(picture.area(), desktop.BLACK)
+    let top = std.f32.round(p.top).to_i32() - PAD
+    let marked = if p.pointer is .Some(y) { (y + top) / ROW } else { -1 }
+    for i in std.num.max(top / ROW, 0)..std.num.min((top + picture.height) / ROW + 1, p.lines.len().to_i32()) {
+        let y = i * ROW - top
+        if i == marked {
+            picture.fill(desktop.Area { x: 0, y, width: picture.width, height: ROW }, 0xff1a_1615)
+            picture.fill(desktop.Area { x: 0, y, width: 3, height: ROW }, desktop.RED)
+        }
+        let number = "${i + 1}"
+        let x = (LEFT - 24).to_f32() - p.fonts.mono.width(number, SIZE)
+        let _ = picture.write(mut p.fonts.mono, SIZE, x, y + 20, number, if i == marked { desktop.RED } else { 0xff48_4543 })
+        x = LEFT.to_f32()
+        for w in p.lines[i.to_u64()] {
+            if x < picture.width.to_f32() { x = picture.write(mut p.fonts.mono, SIZE, x, y + 20, w.text, w.color) }
+        }
+    }
+    // Which part of the file this is.
+    let share = picture.height.to_f32() / std.num.max(p.height(), picture.height).to_f32()
+    let bar = desktop.Area {
+        x: picture.width - 5, y: (p.top * share).to_i32(), width: 3, height: (picture.height.to_f32() * share).to_i32()
+    }
+    if share < 1.0 { picture.fill(bar, 0xff7a_1223) }
+}
+
+priv fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+priv fn is_letter(b: u8) -> bool { b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95 || is_digit(b) }
+
+/// Takes a line of Blood apart.
+priv fn words(line: str) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let size = line.len()
+    let i: u64 = 0
+    while i < size {
+        let start = i
+        let first = line.byte(i)
+        i += 1
+        let color = if first == 47 && i < size && line.byte(i) == 47 {
+            i = size
+            desktop.ASH
+        } else if first == 34 {
+            while i < size && line.byte(i) != 34 { i += if line.byte(i) == 92 { 2 } else { 1 } }
+            i = std.num.min(i + 1, size)
+            VALUE
+        } else if is_digit(first) {
+            while i < size && (is_letter(line.byte(i)) || line.byte(i) == 46 && i + 1 < size && is_digit(line.byte(i + 1))) { i += 1 }
+            VALUE
+        } else if is_letter(first) || first == 64 {
+            while i < size && is_letter(line.byte(i)) { i += 1 }
+            if is_keyword(line[start..i]) {
+                desktop.RED
+            } else if first == 64 || i < size && line.byte(i) == 40 && first >= 97 {
+                FUNCTION
+            } else if first < 91 {
+                TYPE
+            } else {
+                NAME
+            }
+        } else {
+            // Spaces are in here, too.
+            while i < size && !is_letter(line.byte(i)) && line.byte(i) != 34 && line.byte(i) != 47 && line.byte(i) != 64 { i += 1 }
+            desktop.ASH
+        }
+        out.push(Word { text: line[start..i].clone(), color })
+    }
+    out
+}
+priv fn is_keyword(word: str) -> bool {
+    match word {
+        "namespace" | "pub" | "priv" | "fn" | "struct" | "enum" | "const" | "extern" | "service" | "shareable" | "bundle" => true,
+        "let" | "mut" | "move" | "view" | "if" | "else" | "match" | "for" | "in" | "while" | "loop" | "is" | "return" => true,
+        "break" | "continue" | "defer" | "needs" | "fails" | "provide" | "try" | "catch" | "fail" => true,
+        _ => false,
+    }
+}

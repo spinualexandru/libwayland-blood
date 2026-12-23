@@ -1,0 +1,212 @@
+/// The halftone of blood-lang.org: six inks, and round dots that grow with the light.
+namespace desktop
+
+/// The light is the same in squares with this many pixels on a side.
+pub const UNIT: i32 = 2
+/// From the middle of a dot to that of the next one. Every other row is shifted by half of this.
+pub const PITCH: i32 = 6
+
+priv const INKS: [u32; 6] = [0xff0a_0a0a, 0xff7a_1223, 0xffdc_1f3a, 0xffff_4a60, 0xffff_9db0, 0xfffb_f3ec]
+
+/// How far the pixels around a dot are from its middle, less half a pixel.
+priv const FAR: [f32; 36] = [
+    3.036, 2.416, 2.050, 2.050, 2.416, 3.036
+    2.416, 1.621, 1.081, 1.081, 1.621, 2.416
+    2.050, 1.081, 0.207, 0.207, 1.081, 2.050
+    2.050, 1.081, 0.207, 0.207, 1.081, 2.050
+    2.416, 1.621, 1.081, 1.081, 1.621, 2.416
+    3.036, 2.416, 2.050, 2.050, 2.416, 3.036
+]
+/// The size of dots that cover a part of the paper, from none at 0 to all of it at 1.
+@inline(always)
+pub fn dot_size(share: f32) -> f32 {
+    let s = std.f32.clamp(share, 0.0, 1.0)
+    3.39 * std.f32.sqrt(s) * (1.0 + 0.25 * s * s * s)
+}
+/// How much of a pixel such a dot covers, from 0 to 256. `x` and `y` are not negative.
+@inline(always)
+@overflow(wrap)
+pub fn dot(size: f32, x: i32, y: i32) -> u32 {
+    let shifted = x + (y / PITCH & 1) * (PITCH / 2)
+    let far = FAR[(y % PITCH * PITCH + shifted % PITCH).to_u64()]
+    (std.f32.clamp(size - far, 0.0, 1.0) * 256.0).to_u32()
+}
+
+/// Prints a unit that gets this much light, from black at 0 to bone at 1.
+@inline(always)
+pub fn Picture.unit(mut p: Picture, x: i32, y: i32, light: f32) {
+    let left = x * UNIT
+    let top = y * UNIT
+    if left < 0 || top < 0 || left + UNIT > p.width || top + UNIT > p.height { return }
+    let step = std.f32.clamp(light, 0.0, 0.999) * 5.0
+    let low = std.f32.floor(step)
+    let i = low.to_u64()
+    let size = dot_size(step - low)
+    let above = p.at(left, top)
+    let below = above + p.width.to_u64()
+    p.pixels[above] = over(INKS[i], fade(INKS[i + 1], dot(size, left, top)))
+    p.pixels[above + 1] = over(INKS[i], fade(INKS[i + 1], dot(size, left + 1, top)))
+    p.pixels[below] = over(INKS[i], fade(INKS[i + 1], dot(size, left, top + 1)))
+    p.pixels[below + 1] = over(INKS[i], fade(INKS[i + 1], dot(size, left + 1, top + 1)))
+}
+
+/// How bright a small light is on a wet surface. `facing` is 1 where the surface mirrors it.
+@inline(always)
+pub fn shine(facing: f32) -> f32 {
+    // This is the 64th power.
+    let a = std.f32.max(facing, 0.0)
+    let a = a * a
+    let a = a * a
+    let a = a * a
+    let a = a * a
+    let a = a * a
+    a * a
+}
+
+/// A random number from 0 to 1 that only depends on the place.
+@inline(always)
+@overflow(wrap)
+pub fn chance(x: i32, y: i32) -> f32 {
+    let h = x.cast_unsigned() * 0x9e37_79b1 ^ y.cast_unsigned() * 0x85eb_ca77
+    let h = (h ^ h >> 15) * 0x2c1b_3c6d
+    let h = (h ^ h >> 12) * 0x297a_2d39
+    ((h ^ h >> 15) >> 8).to_f32() / 16_777_216.0
+}
+/// Smooth noise from 0 to 1, with a new value at every whole number.
+pub fn noise(x: f32, y: f32) -> f32 {
+    let left = std.f32.floor(x)
+    let top = std.f32.floor(y)
+    let u = x - left
+    let v = y - top
+    let u = u * u * (3.0 - 2.0 * u)
+    let v = v * v * (3.0 - 2.0 * v)
+    let i = left.to_i32()
+    let j = top.to_i32()
+    let above = std.f32.lerp(chance(i, j), chance(i + 1, j), u)
+    let below = std.f32.lerp(chance(i, j + 1), chance(i + 1, j + 1), u)
+    std.f32.lerp(above, below, v)
+}
+/// Noise with finer and finer details.
+pub fn clouds(x: f32, y: f32) -> f32 {
+    noise(x, y) * 0.56 + noise(x * 2.03 + 17.1, y * 2.03 + 5.3) * 0.28 + noise(x * 4.11 + 3.7, y * 4.11 + 29.9) * 0.16
+}
+
+/// Puts a picture on another one as if it were printed by hand: noise moves its edges by up to
+/// `rough` pixels, and `grain` is the size of the dents.
+pub fn Picture.print(mut p: Picture, above: Picture, x: i32, y: i32, rough: f32, grain: f32, seed: f32) {
+    let margin = std.f32.ceil(rough).to_i32()
+    for row in -margin..above.height + margin {
+        for column in -margin..above.width + margin {
+            if !p.area().contains(x + column, y + row) { continue }
+            let u = column.to_f32() / grain + seed
+            let v = row.to_f32() / grain * 1.5 + seed
+            let from_x = column.to_f32() + (clouds(u, v) - 0.5) * 2.0 * rough
+            let from_y = row.to_f32() + (clouds(u + 41.7, v + 11.3) - 0.5) * 2.0 * rough
+            let color = above.pixel(std.f32.round(from_x).to_i32(), std.f32.round(from_y).to_i32())
+            if color == 0 { continue }
+            let at = p.at(x + column, y + row)
+            p.pixels[at] = over(p.pixels[at], color)
+        }
+    }
+}
+
+/// Lets ink run over a place and leave a picture there. The ink starts at `from_x` and `from_y` and has
+/// done its work when `share` is 1. Its shore is red.
+pub fn Picture.develop(mut p: Picture, above: Picture, x: i32, y: i32, share: f32, from_x: f32, from_y: f32) {
+    if share >= 1.0 {
+        p.put(above, x, y)
+        return
+    }
+    // From there to the corner that is the farthest away.
+    let reach = std.f32.hypot(
+        std.f32.max(from_x - x.to_f32(), (x + above.width).to_f32() - from_x)
+        std.f32.max(from_y - y.to_f32(), (y + above.height).to_f32() - from_y)
+    )
+    let a = p.area().meet(Area { x, y, width: above.width, height: above.height })
+    for v in a.y / UNIT..(a.bottom() + UNIT - 1) / UNIT {
+        for u in a.x / UNIT..(a.right() + UNIT - 1) / UNIT {
+            let at_x = (u * UNIT).to_f32()
+            let at_y = (v * UNIT).to_f32()
+            let far = std.f32.hypot(at_x - from_x, at_y - from_y) / reach + (clouds(at_x / 90.0, at_y / 90.0) - 0.5) * 0.7
+            let wet = (share * 2.0 - 0.35 - far) / 0.3
+            if wet < -0.8 { continue }
+            let size = dot_size(wet)
+            let shore = dot_size(wet + 0.75)
+            let color = if wet > -0.3 { RED } else { 0xff7a_1223 }
+            for i in 0..UNIT * UNIT {
+                let to_x = u * UNIT + i % UNIT
+                let to_y = v * UNIT + i / UNIT
+                if !a.contains(to_x, to_y) { continue }
+                let new = above.pixel(to_x - x, to_y - y)
+                if new == 0 { continue }
+                let at = p.at(to_x, to_y)
+                let red = over(p.pixels[at], fade(color, dot(shore, to_x, to_y) * (new >> 24) >> 8))
+                p.pixels[at] = over(red, fade(new, dot(size, to_x, to_y)))
+            }
+        }
+    }
+}
+/// Makes the surroundings of a place darker, as if it were above them. With a `lift` of 0 it is not.
+pub fn Picture.shade(mut p: Picture, above: Area, lift: f32) {
+    let reach: i32 = 28
+    let a = p.area().meet(Area { x: above.x - reach, y: above.y - reach, width: above.width + 2 * reach, height: above.height + 2 * reach + 12 })
+    for y in a.y..a.bottom() {
+        let dy = std.num.max(std.num.max(above.y + 12 - y, y - above.bottom() - 12), 0).to_f32()
+        let x = a.x
+        while x < a.right() {
+            if x == above.x + 8 && y >= above.y && y < above.bottom() {
+                // This will be covered.
+                x = above.right() - 8
+                continue
+            }
+            let dx = std.num.max(std.num.max(above.x - x, x - above.right()), 0).to_f32()
+            let at = p.at(x, y)
+            let size = dot_size(0.95 * lift - std.f32.hypot(dx, dy) / reach.to_f32())
+            p.pixels[at] = over(p.pixels[at], fade(0xff05_0505, dot(size, x, y)))
+            x += 1
+        }
+    }
+}
+
+/// How far a place is from the edge of a drop, and less than 0 inside. `x` and `y` start in the middle
+/// of the bulb and `y` goes down. The tip is a small circle, `high` above.
+pub fn drop_distance(x: f32, y: f32, bulb: f32, tip: f32, high: f32) -> f32 {
+    let aside = std.f32.max(x, -x)
+    let sine = (bulb - tip) / high
+    let cosine = std.f32.sqrt(1.0 - sine * sine)
+    let along = -y * cosine - aside * sine
+    if along < 0.0 { return std.f32.hypot(x, y) - bulb }
+    if along > cosine * high { return std.f32.hypot(x, y + high) - tip }
+    aside * cosine - y * sine - bulb
+}
+/// The drop of the Blood logo.
+pub fn drop_mark(width: i32, color: u32) -> Picture {
+    let bulb = width.to_f32() / 2.0
+    let high = bulb * 1.725
+    let tip = bulb * 0.127
+    let p = Picture.new(width, std.f32.ceil(bulb + high + tip).to_i32(), 0)
+    for y in 0..p.height {
+        for x in 0..width {
+            let far = drop_distance(x.to_f32() + 0.5 - bulb, y.to_f32() + 0.5 - high - tip, bulb, tip, high)
+            let at = p.at(x, y)
+            p.pixels[at] = fade(color, (std.f32.clamp(0.5 - far, 0.0, 1.0) * 256.0).to_u32())
+        }
+    }
+    p
+}
+
+/// A text on red ground. Both have been printed by hand, the ground with less care.
+pub fn stamp(mut font: Font, size: f32, text: str, seed: f32) -> Picture {
+    let pad = std.f32.round(size * 0.3)
+    let width = std.f32.ceil(font.width(text, size) + 2.0 * pad).to_i32()
+    let height = std.f32.round(size * 1.28).to_i32()
+    let words = Picture.new(width, height, 0)
+    let _ = words.write(mut font, size, pad, std.f32.round(size * 0.985).to_i32(), text, BLACK)
+    // There is some space for the edges.
+    let room = stamp_room(size)
+    let p = Picture.new(width + 2 * room, height + 2 * room, 0)
+    p.print(Picture.new(width, height, RED), room, room, size * 0.07, size * 0.45, seed)
+    p.print(words, room, room, size * 0.022, size * 0.3, seed + 5.0)
+    p
+}
+pub fn stamp_room(size: f32) -> i32 { std.f32.ceil(size * 0.07).to_i32() }

@@ -1,0 +1,257 @@
+/// Plays the user: moves the pointer, types, and writes captions.
+namespace desktop
+
+pub enum Place {
+    At { x: f32, y: f32 }
+    /// A place in the picture of a window, from 0 to 1 in both directions.
+    Inside { title: str, x: f32, y: f32 }
+    /// The title of a window, from 0 at its left to 1 at its right.
+    Title { title: str, x: f32 }
+    /// The lower right corner of a window.
+    Corner { title: str }
+}
+
+/// Times count pictures, of which there are sixty in a second.
+pub enum Step {
+    Wait { time: i32 }
+    /// Waits until the compositor has made this many pictures.
+    WaitUntil { frame: u64 }
+    /// Shows a line at the bottom. An empty one takes the last away.
+    Say { text: str }
+    Point { to: Place, time: i32 }
+    /// Moves the pointer in a curve through places in a window, from 0 to 1 in both directions.
+    Trace { title: str, through: Vec<(f32, f32)>, time: i32 }
+    Press
+    Release
+    Type { text: str }
+    /// Holds the super key down and presses another one, once or more.
+    Command { name: str, key: u32, times: i32 }
+    Scroll { by: f32, time: i32 }
+    /// Goes on when there is a window with this title. If none comes, the script ends.
+    Expect { title: str }
+}
+
+pub struct Director {
+    /// The title of a window that did not come.
+    pub missing: Option<str> = .None
+    priv steps: Vec<Step>
+    priv next: u64 = 0
+    /// How long the step has lasted, and where the pointer was when it began.
+    priv time: i32 = 0
+    priv x: f32 = 0.0
+    priv y: f32 = 0.0
+    /// How many letters are typed, and when the next one is due.
+    priv typed: u64 = 0
+    priv due: i32 = 0
+    priv caption: Overlay = Overlay {}
+    priv last_caption: Overlay = Overlay {}
+    /// The keys while none, the first, and both of them are down.
+    priv keys: Vec<Picture> = []
+    priv keys_down: u64 = 0
+    priv keys_share: f32 = 0.0
+    priv is_keys_leaving: bool = false
+}
+/// The time from one press of a key to the next.
+priv const AGAIN: i32 = 15
+
+/// Something over the windows. It is there from 0 to 1.
+@derive(std.Default)
+struct Overlay { picture: Picture = Picture {}, share: f32 = 0.0, is_leaving: bool = false }
+
+pub fn Director.new(move steps: Vec<Step>) -> Director { Director { steps } }
+pub fn Director.is_done(d: Director) -> bool { d.next >= d.steps.len() }
+
+/// Does what belongs to the next picture.
+pub fn Director.direct(mut d: Director, mut s: Screen) needs { Native } {
+    d.caption.age()
+    d.last_caption.age()
+    d.keys_share = std.f32.clamp(d.keys_share + if d.is_keys_leaving { -0.07 } else { 0.08 }, 0.0, 1.0)
+    while !d.is_done() {
+        if d.time == 0 {
+            d.x = s.x
+            d.y = s.y
+        }
+        d.time += 1
+        if !d.go(mut s) { return }
+        d.next += 1
+        d.time = 0
+    }
+}
+priv fn Overlay.age(mut o: Overlay) { o.share = if o.is_leaving { o.share - 0.07 } else { std.f32.min(o.share + 0.05, 1.0) } }
+
+/// Goes on with the current step. This tells whether the next one can begin with the same picture.
+priv fn Director.go(mut d: Director, mut s: Screen) -> bool needs { Native } {
+    let i = d.next
+    match d.steps[i] {
+        .Wait { time } => return d.time > time,
+        .WaitUntil { frame } => return s.frame >= frame,
+        .Say { text } => {
+            d.last_caption = std.mem.take(mut d.caption)
+            d.last_caption.is_leaving = true
+            // It comes when the last one is gone.
+            if d.last_caption.share > 0.0 { d.caption.share = -0.7 }
+            if !text.is_empty() { d.caption.picture = s.fonts.line(34.0, text, BONE) }
+        },
+        .Point { to, time } => {
+            if d.time > time { return true }
+            let (x, y) = s.place(to)
+            // Hands start and stop softly, and do not move in a straight line.
+            let t = d.time.to_f32() / time.to_f32()
+            let share = t * t * t * (10.0 - 15.0 * t + 6.0 * t * t)
+            let bend = std.f32.sin(share * std.f32.PI) * 0.07
+            s.move_pointer(std.f32.lerp(d.x, x, share) - (y - d.y) * bend, std.f32.lerp(d.y, y, share) + (x - d.x) * bend)
+            return false
+        },
+        .Trace { title, through, time } => {
+            if d.time > time { return true }
+            let t = d.time.to_f32() / time.to_f32()
+            // This starts and stops softly, with an even speed in between.
+            let ends: f32 = 0.12
+            let way = if t < ends { t * t / 2.0 / ends } else if t > 1.0 - ends { 1.0 - ends - (1.0 - t) * (1.0 - t) / 2.0 / ends } else { t - ends / 2.0 }
+            let (x, y) = curve(through, way / (1.0 - ends))
+            let (x, y) = s.place(.Inside { title: title.clone(), x, y })
+            s.move_pointer(x, y)
+            return false
+        },
+        .Press => s.press(),
+        .Release => s.release(),
+        .Type { text } => return d.type_text(mut s, text),
+        .Command { name, key, times } => {
+            if d.time == 1 {
+                d.keys = [s.fonts.keys(["super", name.clone()], down) for down in 0..3u64]
+                d.keys_share = 0.0
+                d.is_keys_leaving = false
+            }
+            if d.time == 14 {
+                s.key(KEY_SUPER, true)
+                d.keys_down = 1
+            }
+            let since = d.time - 22
+            if since >= 0 && since < times * AGAIN {
+                if since % AGAIN == 0 {
+                    s.key(key, true)
+                    d.keys_down = 2
+                }
+                if since % AGAIN == 8 {
+                    s.key(key, false)
+                    d.keys_down = 1
+                }
+            }
+            if since < times * AGAIN { return false }
+            s.key(KEY_SUPER, false)
+            d.keys_down = 0
+            d.is_keys_leaving = true
+        },
+        .Scroll { by, time } => {
+            if d.time > time { return true }
+            let t = d.time.to_f32() / time.to_f32()
+            s.scroll(by / time.to_f32() * 1.5 * (1.0 - (2.0 * t - 1.0) * (2.0 * t - 1.0)))
+            return false
+        },
+        .Expect { title } => {
+            if !s.wait_for(title) {
+                d.missing = .Some(title.clone())
+                d.next = d.steps.len()
+            }
+        },
+    }
+    true
+}
+
+priv fn Screen.place(s: Screen, place: Place) -> (f32, f32) {
+    let title: str = ""
+    match place {
+        .At { x, y } => return (x, y),
+        .Inside { title: t, .. } => { title = t.clone() },
+        .Title { title: t, .. } => { title = t.clone() },
+        .Corner { title: t } => { title = t.clone() },
+    }
+    let .Some(a) = s.find(title) else { return (s.x, s.y) }
+    let left = a.x.to_f32()
+    let top = a.y.to_f32()
+    let width = a.width.to_f32()
+    let height = a.height.to_f32()
+    match place {
+        .Inside { x, y, .. } => (left + 1.0 + x * (width - 2.0), top + TITLE.to_f32() + y * (height - TITLE.to_f32() - 1.0)),
+        .Title { x, .. } => (left + x * width, top + TITLE.to_f32() * 0.5),
+        _ => (left + width - 7.0, top + height - 7.0),
+    }
+}
+
+/// A smooth curve through all the points, at `share` of its way.
+priv fn curve(points: [(f32, f32)], share: f32) -> (f32, f32) {
+    let last = points.len() - 1
+    let way = std.f32.clamp(share, 0.0, 0.99999) * last.to_f32()
+    let i = std.f32.floor(way).to_u64()
+    let t = way - i.to_f32()
+    let a = points[if i == 0 { 0 } else { i - 1 }]
+    let b = points[i]
+    let c = points[i + 1]
+    let d = points[std.num.min(i + 2, last)]
+    (bend(a.0, b.0, c.0, d.0, t), bend(a.1, b.1, c.1, d.1, t))
+}
+priv fn bend(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
+}
+
+priv fn Director.type_text(mut d: Director, mut s: Screen, text: str) -> bool needs { Native } {
+    if d.time == 1 {
+        d.typed = 0
+        d.due = 1
+    }
+    if d.time < d.due { return false }
+    if d.typed == text.len() { return true }
+    let letter = text.byte(d.typed)
+    let .Some((key, has_shift)) = key_of(letter) else { return true }
+    if has_shift { s.key(KEY_SHIFT, true) }
+    s.key(key, true)
+    s.key(key, false)
+    if has_shift { s.key(KEY_SHIFT, false) }
+    d.typed += 1
+    // There is a pause between words, and a longer one before the end of the line.
+    let luck = chance(d.typed.to_i32(), s.frame.to_i32())
+    let pause = if text.len() > 30 { 1 + (luck * 2.4).to_i32() } else { 2 + (luck * 3.0).to_i32() }
+    if letter == 32 { pause += 2 }
+    if d.typed < text.len() && text.byte(d.typed) == 13 { pause += 12 }
+    d.due = d.time + pause
+    false
+}
+
+/// Keys next to each other, with a plus between them. The first ones are down.
+priv fn Fonts.keys(mut f: Fonts, names: [str], down: u64) -> Picture {
+    let p = Picture.new(420, 54, 0)
+    let x: i32 = 0
+    for i in 0..names.len() {
+        if i > 0 {
+            let _ = p.write(mut f.mono, 25.0, x.to_f32() + 9.0, 36, "+", SMOKE)
+            x += 33
+        }
+        let is_down = i < down
+        let edge = if is_down { RED } else { 0xff4a_4543 }
+        let key = Picture.new(f.mono.width(names[i], 25.0).to_i32() + 34, 50, if is_down { RED } else { COAL })
+        key.outline(key.area(), edge)
+        key.round(7.0, edge)
+        let _ = key.write(mut f.mono, 25.0, 17.0, 33, names[i], if is_down { BLACK } else { BONE })
+        p.put(key, x, if is_down { 4 } else { 2 })
+        x += key.width
+    }
+    // Only as wide as needed.
+    let out = Picture.new(x, 54, 0)
+    out.put(p, 0, 0)
+    out
+}
+
+priv fn Overlay.draw(o: Overlay, mut p: Picture, x: i32, y: i32) {
+    if o.share > 0.0 { p.develop(o.picture, x, y, o.share, x.to_f32(), (y + 26).to_f32()) }
+}
+/// Draws the captions and the keys over everything but the pointer.
+pub fn Director.draw(d: Director, mut s: Screen) {
+    let y = s.picture.height - 78
+    d.last_caption.draw(mut s.picture, 40, y)
+    d.caption.draw(mut s.picture, 40, y)
+    if d.keys_share > 0.0 && !d.keys.is_empty() {
+        let keys = d.keys[d.keys_down].clone()
+        let x = s.picture.width - 48 - keys.width
+        s.picture.develop(keys, x, y, d.keys_share, (x + keys.width / 2).to_f32(), (y + 26).to_f32())
+    }
+}

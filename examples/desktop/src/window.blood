@@ -1,0 +1,205 @@
+/// The window of a client: how the programs here show a picture and hear from the user.
+namespace desktop
+
+@derive(Copy)
+pub enum Input {
+    /// Draw a picture now and give it to `Window.show`. `time` is the compositor's clock in seconds.
+    Draw { time: f32 }
+    /// Where the pointer is, in pixels of the window.
+    Move { x: f32, y: f32 }
+    Leave
+    Press
+    Release
+    Key { key: u32, is_down: bool }
+    Scroll { by: f32 }
+    Close
+}
+
+pub struct Window {
+    width: i32
+    height: i32
+    priv display: wayland.client.Display
+    priv compositor: wayland.client.Compositor
+    priv shm: wayland.client.Shm
+    priv surface: wayland.client.Surface
+    priv toplevel: desktop.xdg.XdgToplevel
+    priv buffers: Vec<Buffer> = []
+    /// The cursor over this window, and the pixel of it that points.
+    priv cursor: Option<(wayland.client.Surface, i32)> = .None
+    /// The size that the compositor asked for last. It counts from the next `configure` event on.
+    priv asked_width: i32 = 0
+    priv asked_height: i32 = 0
+    priv is_configured: bool = false
+    /// Something changed since the last picture.
+    priv is_stale: bool = true
+    /// The compositor will say when it is time for another picture.
+    priv is_early: bool = false
+    priv time: f32 = 0.0
+}
+
+/// A picture that the compositor can read.
+@derive(Copy)
+priv struct Buffer {
+    buffer: wayland.client.Buffer
+    width: i32
+    height: i32
+    at: u64
+    is_shown: bool = false
+}
+priv fn Buffer.size(b: Buffer) -> u64 { b.width.to_u64() * b.height.to_u64() * 4 }
+
+pub fn Window.open(title: str, width: i32, height: i32) -> Option<Window> needs { Native } {
+    let display = wayland.client.Display.connect()
+    if display.is_null() { return .None }
+    let compositor: Option<wayland.client.Compositor> = .None
+    let shm: Option<wayland.client.Shm> = .None
+    let shell: Option<desktop.xdg.XdgWmBase> = .None
+    let registry = display.get_registry()
+    let done = display.sync()
+    while display.next_event() is .Some(event) {
+        if event.proxy == done.proxy { break }
+        let .Some(.Global { name, interface, version }) = wayland.client.RegistryEvent.of(event) else { continue }
+        match interface {
+            "wl_compositor" if version >= 4 => { compositor = .Some(wayland.client.Compositor.bind(registry, name, 4)) },
+            "wl_shm" => { shm = .Some(wayland.client.Shm.bind(registry, name, 1)) },
+            "xdg_wm_base" => { shell = .Some(desktop.xdg.XdgWmBase.bind(registry, name, 1)) },
+            "wl_seat" if version >= 5 => {
+                let seat = wayland.client.Seat.bind(registry, name, 5)
+                let _ = seat.get_pointer()
+                let _ = seat.get_keyboard()
+            },
+            _ => {},
+        }
+    }
+    done.destroy()
+    registry.destroy()
+
+    let .Some(compositor) = compositor else { return .None }
+    let .Some(shm) = shm else { return .None }
+    let .Some(shell) = shell else { return .None }
+    let surface = compositor.create_surface()
+    let toplevel = shell.get_xdg_surface(surface).get_toplevel()
+    toplevel.set_title(title)
+    surface.commit()
+    .Some(Window { width, height, display, compositor, shm, surface, toplevel })
+}
+
+/// Waits for the next input. The programs end after `.Close`.
+pub fn Window.next(mut w: Window) -> Input needs { Native } {
+    loop {
+        if w.is_configured && w.is_stale && !w.is_early {
+            w.is_stale = false
+            return .Draw { time: w.time }
+        }
+        let .Some(event) = w.display.next_event() else { return .Close }
+        if w.handle(event) is .Some(input) { return input }
+    }
+}
+/// Asks for a chance to draw.
+pub fn Window.redraw(mut w: Window) { w.is_stale = true }
+
+priv fn Window.handle(mut w: Window, event: wayland.client.Event) -> Option<Input> needs { Native } {
+    if desktop.xdg.XdgWmBaseEvent.of(event) is .Some(.Ping { serial }) {
+        desktop.xdg.XdgWmBase { proxy: event.proxy }.pong(serial)
+    } else if desktop.xdg.XdgToplevelEvent.of(event) is .Some(e) {
+        match e {
+            .Configure { width, height, .. } => {
+                w.asked_width = width
+                w.asked_height = height
+            },
+            .Close => return .Some(.Close),
+            _ => {},
+        }
+    } else if desktop.xdg.XdgSurfaceEvent.of(event) is .Some(.Configure { serial }) {
+        desktop.xdg.XdgSurface { proxy: event.proxy }.ack_configure(serial)
+        if w.asked_width > 0 && w.asked_height > 0 {
+            w.width = w.asked_width
+            w.height = w.asked_height
+        }
+        w.is_configured = true
+        w.is_stale = true
+    } else if wayland.client.CallbackEvent.of(event) is .Some(.Done { callback_data }) {
+        event.proxy.destroy()
+        w.time = callback_data.to_f32() / 1000.0
+        w.is_early = false
+    } else if wayland.client.BufferEvent.of(event) is .Some(.Release) {
+        for b in mut w.buffers {
+            if b.buffer.proxy == event.proxy { b.is_shown = false }
+        }
+    } else if wayland.client.PointerEvent.of(event) is .Some(e) {
+        return w.handle_pointer(wayland.client.Pointer { proxy: event.proxy }, e)
+    } else if wayland.client.KeyboardEvent.of(event) is .Some(.Key { key, state, .. }) {
+        return .Some(.Key { key, is_down: state == wayland.client.KEYBOARD_KEY_STATE_PRESSED })
+    } else {
+        event.close_fds()
+    }
+    .None
+}
+priv fn Window.handle_pointer(mut w: Window, pointer: wayland.client.Pointer, event: wayland.client.PointerEvent) -> Option<Input> needs { Native } {
+    match event {
+        .Enter { serial, surface_x, surface_y, .. } => {
+            if w.cursor is .Some((surface, middle)) { pointer.set_cursor(serial, .Some(surface), middle, middle) }
+            .Some(.Move { x: surface_x.to_f64().to_f32(), y: surface_y.to_f64().to_f32() })
+        },
+        .Motion { surface_x, surface_y, .. } => .Some(.Move { x: surface_x.to_f64().to_f32(), y: surface_y.to_f64().to_f32() }),
+        .Leave { .. } => .Some(.Leave),
+        .Button { state, .. } => .Some(if state == wayland.client.POINTER_BUTTON_STATE_PRESSED { .Press } else { .Release }),
+        .Axis { value, .. } => .Some(.Scroll { by: value.to_f64().to_f32() }),
+        _ => .None,
+    }
+}
+
+/// Puts a picture in the window. If it is part of an animation, a `.Draw` for the next one follows.
+pub fn Window.show(mut w: Window, picture: Picture, is_moving: bool) needs { Native } {
+    let _ = w.surface.frame()
+    w.is_early = true
+    if is_moving { w.is_stale = true }
+    w.put(w.surface, picture)
+}
+/// Leaves the window as it is and asks for the next `.Draw`.
+pub fn Window.skip(mut w: Window) needs { wayland.Native } {
+    let _ = w.surface.frame()
+    w.surface.commit()
+    w.is_early = true
+    w.is_stale = true
+}
+/// Has the compositor show a picture instead of its arrow, with the middle of it where the pointer is.
+pub fn Window.set_cursor(mut w: Window, picture: Picture) needs { Native } {
+    let surface = w.compositor.create_surface()
+    w.put(surface, picture)
+    w.cursor = .Some((surface, picture.width / 2))
+}
+priv fn Window.put(mut w: Window, surface: wayland.client.Surface, picture: Picture) needs { Native } {
+    let .Some(i) = w.buffer(picture.width, picture.height) else { return }
+    let b = w.buffers[i]
+    let _ = System.put_pixels(b.at, picture.pixels, b.size())
+    surface.attach(.Some(b.buffer), 0, 0)
+    surface.damage_buffer(0, 0, b.width, b.height)
+    surface.commit()
+    w.buffers[i].is_shown = true
+}
+
+/// The index of a buffer with this size that the compositor does not read.
+priv fn Window.buffer(mut w: Window, width: i32, height: i32) -> Option<u64> needs { Native } {
+    if w.buffers.find_index({ b => !b.is_shown && b.width == width && b.height == height }) is .Some(i) { return .Some(i) }
+    // The others that are free have a size that is not needed any more.
+    for b in w.buffers {
+        if b.is_shown { continue }
+        b.buffer.destroy()
+        let _ = wayland.C.munmap(b.at, b.size())
+    }
+    w.buffers.retain { b => b.is_shown }
+
+    let size = width * height * 4
+    // `MFD_CLOEXEC`.
+    let fd = wayland.C.memfd_create(c"picture", 1)
+    defer { let _ = wayland.C.close(fd) }
+    if wayland.C.ftruncate(fd, size.to_i64()) != 0 { return .None }
+    let at = wayland.C.mmap(0, size.to_u64(), wayland.PROT_READ_WRITE, wayland.MAP_SHARED, fd, 0)
+    if at == wayland.MAP_FAILED { return .None }
+    let pool = w.shm.create_pool(fd, size)
+    let buffer = pool.create_buffer(0, width, height, width * 4, wayland.client.SHM_FORMAT_ARGB8888)
+    pool.destroy()
+    w.buffers.push(Buffer { buffer, width, height, at })
+    .Some(w.buffers.len() - 1)
+}

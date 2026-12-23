@@ -1,0 +1,190 @@
+/// Runs the compositor with a script that plays the user, and writes the pictures to the standard
+/// output, one after the other. Each has 1920 times 1080 pixels with four bytes: blue, green, red and
+/// one that is not used. There are 60 for each second.
+///
+///     record                      all pictures
+///     record FIRST LAST [STEP]    only these, or only every STEPth of them
+namespace desktop.record
+
+priv const WIDTH: i32 = 1920
+priv const HEIGHT: i32 = 1080
+/// The number of pictures.
+priv const LENGTH: u64 = 2310
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let args = std.os.args()
+    let first = number(args, 0, 1)
+    let last = number(args, 1, LENGTH)
+    let step = std.num.max(number(args, 2, 1), 1)
+    try {
+        let fonts = desktop.Fonts.open()?
+        let field = desktop.Field.new(WIDTH, HEIGHT, hero(mut fonts), 112, 314)
+        // The last picture of the water is like the first one, so that the video can start again.
+        field.tide = LENGTH.to_f32() / 60.0
+        provide { std.Unsafe, wayland.C, desktop.System } {
+            provide { wayland.Call } {
+                let .Some(screen) = desktop.Screen.open(WIDTH, HEIGHT, move fonts, move field) else {
+                    std.sys.Stdio.eprintln("record: no socket can be made in XDG_RUNTIME_DIR")
+                    return 1
+                }
+                screen.set_home("term", 97, 150)
+                screen.set_home("cells", 1067, 118)
+                screen.set_home("drop", 1081, 110)
+                screen.set_home("paint", 1185, 480)
+                screen.set_home("compose.blood", 721, 160)
+                let director = desktop.Director.new(steps())
+                for i in 1..last + 1 {
+                    director.direct(mut screen)
+                    if director.missing is .Some(title) {
+                        std.sys.Stdio.eprintln("record: there is no window named $title. Its program has to be in PATH.")
+                        return 1
+                    }
+                    if screen.wants_terminal() { start(["term"], screen.socket) }
+                    screen.advance()
+                    if i < first || (i - first) % step != 0 { continue }
+                    screen.draw()
+                    director.draw(mut screen)
+                    screen.draw_pointer()
+                    put(screen.picture)
+                }
+                screen.close()
+            }
+        }
+        0
+    } catch {
+        std.sys.IoError { kind, path, .. } => {
+            std.sys.Stdio.eprintln("record: $path: ${kind.message()}")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("record: a font is damaged")
+            1
+        },
+    }
+}
+priv fn number(args: [str], i: u64, otherwise: u64) -> u64 { if i < args.len() { std.num.parse_u64(args[i]) ?? otherwise } else { otherwise } }
+
+/// Starts a client that goes on by itself.
+priv fn start(words: [str], socket: str) needs { std.sys.Process } {
+    let args: Vec<str> = ["WAYLAND_DISPLAY=$socket"]
+    for w in words { args.push(w.clone()) }
+    let command = std.sys.Command {
+        program: "env", args, cwd: "", stdout: std.sys.Stream.Null, stderr: std.sys.Stream.Inherit, timeout_ns: 0
+    }
+    let _ = desktop.start(command)
+}
+
+priv fn put(picture: desktop.Picture) needs { desktop.System } {
+    let _ = desktop.System.write_pixels(1, picture.pixels, picture.pixels.len() * 4)
+}
+
+/// The name on the wallpaper, and what this is.
+priv fn hero(mut fonts: desktop.Fonts) -> desktop.Picture {
+    let name = fonts.lockup(300, "WAYLAND")
+    let p = desktop.Picture.new(name.width + 4, 472, 0)
+    p.put(name, 4, 4)
+    p.put(fonts.line(35.0, "a [small compositor] and its clients.", desktop.BONE), 1, 354)
+    p.put(fonts.line(35.0, "[written in blood].", desktop.BONE), 1, 412)
+    p
+}
+
+/// What the user does in the video.
+priv fn steps() -> Vec<desktop.Step> {
+    [
+        // The water alone.
+        .Wait { time: 40 },
+        .Point { to: .At { x: 1240.0, y: 800.0 }, time: 45 },
+        .Press,
+        .Wait { time: 6 },
+        .Release,
+        .Wait { time: 34 },
+        // A terminal, and a first client from it.
+        .Command { name: "enter", key: desktop.KEY_ENTER, times: 1 },
+        .Expect { title: "term" },
+        .Say { text: "every window is a [process]." },
+        .Wait { time: 40 },
+        .Type { text: "cells &\r" },
+        .Expect { title: "cells" },
+        .Wait { time: 50 },
+        // Into the cells, and then the window is taken away by its title.
+        .Point { to: .Inside { title: "cells", x: 0.2, y: 0.62 }, time: 45 },
+        .Say { text: "only the window under the [pointer] hears it." },
+        .Trace { title: "cells", through: [(0.2, 0.62), (0.42, 0.3), (0.68, 0.34), (0.74, 0.68), (0.5, 0.78), (0.45, 0.5)], time: 125 },
+        .Press,
+        .Wait { time: 6 },
+        .Release,
+        .Wait { time: 34 },
+        .Point { to: .Title { title: "cells", x: 0.55 }, time: 30 },
+        .Press,
+        .Point { to: .At { x: 1130.0, y: 520.0 }, time: 55 },
+        .Release,
+        .Wait { time: 8 },
+        // A client that tells what it hears.
+        .Point { to: .Inside { title: "term", x: 0.6, y: 0.62 }, time: 32 },
+        .Press,
+        .Wait { time: 5 },
+        .Release,
+        .Say { text: "WAYLAND_DEBUG=1 shows [every message]." },
+        .Type { text: "WAYLAND_DEBUG=1 drop 2>&1 | grep -o 'wl_pointer.*' &\r" },
+        .Expect { title: "drop" },
+        .Wait { time: 30 },
+        .Point { to: .Inside { title: "drop", x: 0.1, y: 0.7 }, time: 40 },
+        .Trace { title: "drop", through: [(0.1, 0.7), (0.4, 0.2), (0.85, 0.3), (0.8, 0.75), (0.35, 0.8), (0.3, 0.4), (0.5, 0.55)], time: 140 },
+        .Press,
+        .Wait { time: 6 },
+        .Release,
+        .Wait { time: 50 },
+        // A window that gets larger and smaller.
+        .Say { text: "every frame is [perfect]." },
+        .Point { to: .Corner { title: "drop" }, time: 35 },
+        .Press,
+        .Point { to: .At { x: 1860.0, y: 970.0 }, time: 60 },
+        .Wait { time: 12 },
+        .Point { to: .At { x: 1500.0, y: 560.0 }, time: 55 },
+        .Release,
+        .Wait { time: 10 },
+        // A client with a cursor of its own.
+        .Point { to: .Inside { title: "term", x: 0.72, y: 0.8 }, time: 35 },
+        .Press,
+        .Wait { time: 5 },
+        .Release,
+        // The messages have come after the prompt.
+        .Type { text: "\rpaint &\r" },
+        .Expect { title: "paint" },
+        .Say { text: "a client can bring its own [cursor]." },
+        .Wait { time: 25 },
+        .Point { to: .Inside { title: "paint", x: 0.5, y: 0.32 }, time: 40 },
+        .Press,
+        .Trace { title: "paint", through: [
+            (0.5, 0.32), (0.42, 0.18), (0.3, 0.15), (0.22, 0.27), (0.25, 0.44), (0.37, 0.6), (0.5, 0.74)
+            (0.63, 0.6), (0.75, 0.44), (0.78, 0.27), (0.7, 0.15), (0.58, 0.18), (0.5, 0.32)
+        ], time: 115 },
+        .Release,
+        .Point { to: .Inside { title: "paint", x: 0.9, y: 0.85 }, time: 40 },
+        .Wait { time: 40 },
+        // The source of the compositor.
+        .Point { to: .Inside { title: "term", x: 0.6, y: 0.85 }, time: 40 },
+        .Press,
+        .Wait { time: 5 },
+        .Release,
+        .Type { text: "code compose.blood &\r" },
+        .Expect { title: "compose.blood" },
+        .Say { text: "the compositor is written in [blood]." },
+        .Wait { time: 25 },
+        .Point { to: .Inside { title: "compose.blood", x: 0.62, y: 0.5 }, time: 40 },
+        .Scroll { by: 1300.0, time: 110 },
+        .Wait { time: 25 },
+        // All of them next to each other.
+        .Command { name: "t", key: desktop.KEY_T, times: 1 },
+        .Say { text: "and so are its [clients]." },
+        .Wait { time: 50 },
+        .Point { to: .Inside { title: "cells", x: 0.6, y: 0.5 }, time: 50 },
+        .Point { to: .Inside { title: "drop", x: 0.5, y: 0.35 }, time: 50 },
+        .Point { to: .Inside { title: "compose.blood", x: 0.5, y: 0.45 }, time: 50 },
+        .Wait { time: 20 },
+        .Say { text: "" },
+        .Command { name: "q", key: desktop.KEY_Q, times: 5 },
+        .Point { to: .At { x: 1190.0, y: 842.0 }, time: 60 },
+        .WaitUntil { frame: LENGTH },
+    ]
+}

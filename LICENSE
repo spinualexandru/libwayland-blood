@@ -39,3 +39,5 @@ DEALINGS IN THE SOFTWARE.
 
 The xdg-shell protocol in examples/protocol has the notice of its own authors in
 the file, under the same license.
+
+The fonts in examples/desktop/fonts have licenses of their own, next to them.

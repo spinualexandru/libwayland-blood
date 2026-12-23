@@ -1,0 +1,160 @@
+/// A drop of blood with smaller ones around it. It leans to the pointer, and a click shakes it.
+namespace desktop.drop
+
+pub fn main() -> u8 {
+    provide { std.Unsafe, wayland.C, desktop.System } {
+        provide { wayland.Call } { run() }
+    }
+}
+
+priv fn run() -> u8 needs { desktop.Native } {
+    let .Some(window) = desktop.Window.open("drop", 520, 600) else { return 1 }
+    let d = Drop {}
+    let picture = desktop.Picture {}
+    loop {
+        match window.next() {
+            .Draw { time } => {
+                if picture.width != window.width || picture.height != window.height {
+                    picture = desktop.Picture.new(window.width, window.height, desktop.BLACK)
+                }
+                d.step(time)
+                d.draw(mut picture)
+                window.show(picture, true)
+            },
+            .Move { x, y } => {
+                d.aim_x = 2.0 * x / window.width.to_f32() - 1.0
+                d.aim_y = 2.0 * y / window.height.to_f32() - 1.0
+            },
+            .Leave => {
+                d.aim_x = 0.0
+                d.aim_y = 0.0
+            },
+            .Press => d.shake = 1.0,
+            .Close => return 0,
+            _ => {},
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Point { x: f32, y: f32, z: f32 }
+@inline(always)
+priv fn dot(a: Point, b: Point) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+priv fn unit(p: Point) -> Point {
+    let size = std.f32.sqrt(dot(p, p))
+    Point { x: p.x / size, y: p.y / size, z: p.z / size }
+}
+
+priv const SMALL: u64 = 5
+
+priv struct Drop {
+    time: f32 = 0.0
+    /// Where the pointer is, from -1 to 1.
+    aim_x: f32 = 0.0
+    aim_y: f32 = 0.0
+    /// How far the drop has followed, and how fast it does.
+    lean_x: f32 = 0.0
+    lean_y: f32 = 0.0
+    speed_x: f32 = 0.0
+    speed_y: f32 = 0.0
+    /// Is 1 after a click and fades away.
+    shake: f32 = 0.0
+    small: [Point; 5] = [Point { x: 0.0, y: 0.0, z: 0.0 }; 5]
+}
+
+priv fn Drop.step(mut d: Drop, time: f32) {
+    d.time = time
+    d.speed_x = (d.speed_x + (d.aim_x - d.lean_x) * 0.05) * 0.86
+    d.speed_y = (d.speed_y + (d.aim_y - d.lean_y) * 0.05) * 0.86
+    d.lean_x += d.speed_x
+    d.lean_y += d.speed_y
+    d.shake *= 0.965
+    for i in 0..SMALL {
+        let n = i.to_f32()
+        let turn = time * (0.5 + 0.09 * n) + n * 2.4
+        let far = 1.32 + 0.22 * std.f32.sin(time * 0.7 + n * 1.9) + 0.75 * d.shake
+        d.small[i] = Point {
+            x: std.f32.cos(turn) * far
+            y: 0.12 + std.f32.sin(turn * 0.8 + n) * 0.75
+            z: std.f32.sin(turn) * far * 0.8
+        }
+    }
+}
+
+/// How far a place is from the surface of the blood. The bulb of the drop has the size 1. `close` has
+/// a bit for each small drop that counts here.
+priv fn Drop.distance(d: Drop, p: Point, close: u32) -> f32 {
+    // The higher, the further it leans.
+    let height = 0.5 - p.y
+    let x = p.x - d.lean_x * height * 0.2
+    let z = p.z + d.lean_y * height * 0.1
+    let wave = std.f32.sin(p.y * 4.2 - d.time * 5.0) * (0.012 + 0.07 * d.shake)
+    let far = desktop.drop_distance(std.f32.hypot(x, z), p.y * (1.0 + 0.1 * d.shake), 0.86 + wave, 0.1, 1.42)
+    for i in 0..SMALL {
+        if close >> i.to_u32() & 1 == 0 { continue }
+        let c = d.small[i]
+        let size = 0.13 + 0.035 * (i % 3).to_f32()
+        let ball = std.f32.sqrt((p.x - c.x) * (p.x - c.x) + (p.y - c.y) * (p.y - c.y) + (p.z - c.z) * (p.z - c.z)) - size
+        // Drops that touch flow together.
+        let h = std.f32.max(0.3 - std.f32.max(far - ball, ball - far), 0.0) / 0.3
+        far = std.f32.min(far, ball) - h * h * 0.075
+    }
+    far
+}
+
+/// How far a line of sight stays from the blood, at least, and which small drops are close to it. This
+/// only looks at the outlines.
+priv fn Drop.gap(d: Drop, x: f32, y: f32) -> (f32, u32) {
+    let height = 0.5 - y
+    let far = desktop.drop_distance(x - d.lean_x * height * 0.2, y * (1.0 + 0.1 * d.shake), 0.88 + 0.07 * d.shake, 0.1, 1.42)
+    let close: u32 = 0
+    for i in 0..SMALL {
+        let ball = std.f32.hypot(x - d.small[i].x, y - d.small[i].y) - 0.2
+        far = std.f32.min(far, ball)
+        if ball < 0.3 { close |= 1u32 << i.to_u32() }
+    }
+    (far, close)
+}
+/// The way out of the blood at a place on its surface.
+priv fn Drop.normal(d: Drop, p: Point, close: u32) -> Point {
+    let e: f32 = 0.02
+    let a = d.distance(Point { x: p.x + e, y: p.y - e, z: p.z - e }, close)
+    let b = d.distance(Point { x: p.x - e, y: p.y - e, z: p.z + e }, close)
+    let c = d.distance(Point { x: p.x - e, y: p.y + e, z: p.z - e }, close)
+    let f = d.distance(Point { x: p.x + e, y: p.y + e, z: p.z + e }, close)
+    unit(Point { x: a - b - c + f, y: c + f - a - b, z: b + f - a - c })
+}
+
+priv fn Drop.draw(d: Drop, mut picture: desktop.Picture) {
+    let wide = picture.width / desktop.UNIT
+    let high = picture.height / desktop.UNIT
+    let size = std.f32.min(wide.to_f32() / 3.7, high.to_f32() / 3.9)
+    let light = unit(Point { x: -0.55 + 0.5 * d.lean_x, y: -0.62 + 0.4 * d.lean_y, z: -0.62 })
+    let half = unit(Point { x: light.x, y: light.y, z: light.z - 1.0 })
+    for row in 0..high {
+        for column in 0..wide {
+            let x = (column.to_f32() + 0.5 - wide.to_f32() / 2.0) / size
+            let y = (row.to_f32() + 0.5 - high.to_f32() / 2.0) / size - 0.38
+            let (near, close) = d.gap(x, y)
+            let p = Point { x, y, z: -2.0 }
+            let far: f32 = 10.0
+            while near < 0.1 && p.z < 2.0 {
+                far = d.distance(p, close)
+                if far < 0.012 { break }
+                p.z += far * 0.92
+            }
+            let shade: f32 = if far < 0.012 {
+                let normal = d.normal(p, close)
+                let lit = std.f32.max(dot(normal, light), 0.0)
+                // Light from behind on the other side.
+                let edge = 1.0 + normal.z
+                let rim = edge * edge * edge * std.f32.max(normal.x * 0.8 + normal.y * 0.5, 0.0)
+                0.05 + 0.52 * lit * (0.8 + 0.2 * lit) + 0.95 * desktop.shine(dot(normal, half)) + 0.5 * rim
+            } else {
+                // A glow in the dark around it.
+                (0.05 + 0.1 * d.shake) * std.f32.exp(-std.f32.max(near, 0.0) * 2.6)
+            }
+            picture.unit(column, row, shade)
+        }
+    }
+}

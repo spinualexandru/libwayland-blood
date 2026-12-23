@@ -1,0 +1,35 @@
+/// What these programs need from the C library that the `wayland` package does not have.
+namespace desktop
+
+pub shareable extern service System {
+    fn put_pixels(to: u64, @ptr from: [u32], size: u64) -> u64 = "memcpy";
+    fn get_pixels(@ptr mut to: [u32], from: u64, size: u64) -> u64 = "memcpy";
+    fn write_pixels(fd: i32, @ptr from: [u32], size: u64) -> i64 = "write";
+    fn read(fd: i32, @ptr mut to: [u8], size: u64) -> i64 = "read";
+    fn write(fd: i32, @ptr from: [u8], size: u64) -> i64 = "write";
+    fn posix_openpt(flags: i32) -> i32 = "posix_openpt";
+    fn grantpt(fd: i32) -> i32 = "grantpt";
+    fn unlockpt(fd: i32) -> i32 = "unlockpt";
+    fn ptsname_r(fd: i32, @ptr mut name: [u8], size: u64) -> i32 = "ptsname_r";
+    fn set_size(fd: i32, request: u64, ...@ptr size: [u16]) -> i32 = "ioctl";
+}
+
+/// Everything that a program here needs to talk to others.
+pub bundle Native = { std.Unsafe, wayland.C, wayland.Call, System }
+
+/// Starts a program that goes on by itself, in a session of its own.
+pub fn start(command: std.sys.Command) -> bool needs { std.sys.Process } {
+    let options = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null, stdout: command.stdout.clone(), stderr: command.stderr.clone()
+        own_group: true, reset_sigpipe: true, detached: true
+    }
+    let .Ok(child) = try std.sys.spawn_io(command, options) else { return false }
+    match child.detach() {
+        .Ok(_) => true,
+        .Err(e) => {
+            let std.sys.IoDetachError { child, .. } = move e
+            child.abort()
+            false
+        },
+    }
+}

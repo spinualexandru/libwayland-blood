@@ -1,0 +1,353 @@
+/// A small compositor. It draws into memory; what moves its pointer and presses its keys is up to the
+/// program that owns the `Screen`.
+namespace desktop
+
+/// The heights of the bar at the top of the screen and of the title of a window.
+pub const BAR: i32 = 48
+pub const TITLE: i32 = 36
+/// The space around tiled windows, and what they leave free at the bottom.
+priv const GAP: i32 = 20
+priv const FOOT: i32 = 92
+
+/// Codes of Linux for keys.
+pub const KEY_Q: u32 = 16
+pub const KEY_T: u32 = 20
+pub const KEY_ENTER: u32 = 28
+pub const KEY_SUPER: u32 = 125
+priv const BUTTON_LEFT: u32 = 0x110
+
+/// A surface, and what its client last committed for it.
+struct Canvas {
+    surface: wayland.server.Surface
+    picture: Picture = Picture {}
+    /// What the next commit puts on it. This is an id, as the client may destroy the buffer first.
+    attached: u32 = 0
+    callbacks: Vec<wayland.server.Callback> = []
+}
+
+/// A window with its title and edges.
+struct Pane {
+    surface: wayland.server.Surface
+    shell: desktop.xdg.server.XdgSurface
+    toplevel: desktop.xdg.server.XdgToplevel
+    title: str = ""
+    /// The title as plain text and as a stamp.
+    label: Picture = Picture {}
+    stamp: Picture = Picture {}
+    /// Where it is now, and where it glides from and to while `glide` grows to 1.
+    place: Area = Area {}
+    from: Area = Area {}
+    to: Area = Area {}
+    glide: f32 = 1.0
+    /// Tiled windows are not above each other, and throw no shadow.
+    is_tiled: bool = false
+    lift: f32 = 1.0
+    /// The size that the client was asked for.
+    width: i32 = 0
+    height: i32 = 0
+    is_shown: bool = false
+    /// The client is gone. The window only stays until the ink has covered it.
+    is_leaving: bool = false
+    last: Picture = Picture {}
+    /// How much of it the ink has set free, and where the ink comes from.
+    open: f32 = 0.0
+    ink_x: f32 = 0.0
+    ink_y: f32 = 0.0
+    /// How much of the stamp there is on the title.
+    focus: f32 = 0.0
+}
+
+/// A client. It answers a ping after it has drawn, so nothing it owes is late.
+@derive(Copy)
+struct Peer { client: wayland.server.Client, shell: desktop.xdg.server.XdgWmBase, owes: u32 = 0 }
+
+@derive(Copy)
+enum Grab {
+    None
+    /// A window moves with the pointer, which is this far from its corner.
+    Move { dx: i32, dy: i32 }
+    /// The right and lower edges move with the pointer.
+    Stretch { dx: i32, dy: i32 }
+    /// A client has the pointer until the button is up.
+    Client
+}
+
+pub struct Screen {
+    pub socket: str
+    pub picture: Picture
+    pub fonts: Fonts
+    pub field: Field
+    /// Where the pointer is.
+    pub x: f32
+    pub y: f32
+    pub is_pressed: bool = false
+    /// Counts the pictures.
+    pub frame: u64 = 0
+    priv display: wayland.server.Display
+    priv canvases: Vec<Canvas> = []
+    /// The lowest is the first.
+    priv windows: Vec<Pane> = []
+    priv peers: Vec<Peer> = []
+    priv pointers: Vec<wayland.server.Pointer> = []
+    priv keyboards: Vec<wayland.server.Keyboard> = []
+    /// Which surfaces hear from the pointer and the keyboard.
+    priv hovered: Option<wayland.server.Surface> = .None
+    priv focused: Option<wayland.server.Surface> = .None
+    priv cursor: Option<wayland.server.Surface> = .None
+    priv hotspot_x: i32 = 0
+    priv hotspot_y: i32 = 0
+    /// The arrow, the arrow with the button down, and the one for the corner of a window.
+    priv arrows: Vec<Picture>
+    priv grab: Grab = Grab.None
+    is_super_down: bool = false
+    priv is_terminal_due: bool = false
+    /// Where windows with a certain title open.
+    priv homes: Vec<(str, i32, i32)> = []
+}
+
+pub fn Screen.open(width: i32, height: i32, move fonts: Fonts, move field: Field) -> Option<Screen> needs { Native } {
+    let display = wayland.server.Display.create()
+    let .Some(socket) = wayland.c_text(display.add_socket_auto()) else { return .None }
+    // The library deals with shared memory on its own.
+    let _ = display.init_shm()
+    let _ = wayland.server.Compositor.create_global(display, 4)
+    let _ = wayland.server.Seat.create_global(display, 5)
+    let _ = desktop.xdg.server.XdgWmBase.create_global(display, 1)
+    .Some(Screen {
+        socket, picture: Picture.new(width, height, BLACK), fonts, field
+        x: width.to_f32() * 0.62, y: height.to_f32() * 0.78, display, arrows: arrows()
+    })
+}
+pub fn Screen.close(move s: Screen) needs { Native } {
+    s.display.destroy_clients()
+    s.display.destroy()
+}
+/// Has windows with this title open at a place.
+pub fn Screen.set_home(mut s: Screen, title: str, x: i32, y: i32) { s.homes.push((title.clone(), x, y)) }
+/// Whether the user asked for a terminal since the last time.
+pub fn Screen.wants_terminal(mut s: Screen) -> bool { std.mem.replace(mut s.is_terminal_due, false) }
+/// Where the window with a title is. The one on top counts.
+pub fn Screen.find(s: Screen, title: str) -> Option<Area> {
+    let found: Option<Area> = .None
+    for w in s.windows { if w.title == title && w.is_shown && !w.is_leaving { found = .Some(w.place) } }
+    found
+}
+
+fn Screen.canvas(s: Screen, surface: wayland.server.Surface) -> Option<u64> { s.canvases.find_index { c => c.surface == surface } }
+fn Screen.window(s: Screen, surface: wayland.server.Surface) -> Option<u64> { s.windows.find_index { w => w.surface == surface && !w.is_leaving } }
+/// The highest window that is there to stay.
+fn Screen.top(s: Screen) -> Option<u64> {
+    let i = s.windows.len()
+    while i > 0 {
+        i -= 1
+        if s.windows[i].is_shown && !s.windows[i].is_leaving { return .Some(i) }
+    }
+    .None
+}
+
+// What the clients want.
+
+/// Handles what the clients sent. With `patience`, in milliseconds, it waits for those that owe an
+/// answer.
+fn Screen.listen(mut s: Screen, patience: i32) needs { Native } {
+    loop {
+        let is_due = s.peers.find_index({ p => p.owes != 0 }).is_some()
+        if !s.take(if is_due { patience } else { 0 }) { break }
+    }
+}
+/// Waits up to five seconds for a window with this title, and returns whether there is one. The clock
+/// of the compositor stands still.
+pub fn Screen.wait_for(mut s: Screen, title: str) -> bool needs { Native } {
+    let tries: i32 = 500
+    while s.find(title).is_none() {
+        if tries == 0 { return false }
+        if !s.take(10) { tries -= 1 }
+    }
+    true
+}
+/// Handles one event. This returns false if there was none within some milliseconds.
+priv fn Screen.take(mut s: Screen, wait: i32) -> bool needs { Native } {
+    let .Some(event) = s.display.next_event(wait) else { return false }
+    match event {
+        .Bound { resource, .. } => {
+            if resource.interface() == wayland.server.Seat.interface() {
+                wayland.server.Seat { resource }.send_capabilities(wayland.server.SEAT_CAPABILITY_POINTER | wayland.server.SEAT_CAPABILITY_KEYBOARD)
+            } else if resource.interface() == desktop.xdg.server.XdgWmBase.interface() {
+                s.peers.push(Peer { client: resource.client(), shell: desktop.xdg.server.XdgWmBase { resource } })
+            }
+        },
+        .Requested { request } => s.handle(request),
+        .Disconnected { client } => s.forget(client),
+        _ => {},
+    }
+    true
+}
+
+priv fn Screen.forget(mut s: Screen, client: wayland.server.Client) needs { Native } {
+    for i in 0..s.windows.len() {
+        if !s.windows[i].is_leaving && s.windows[i].surface.resource.client() == client { s.remove(i) }
+    }
+    s.canvases.retain { c => c.surface.resource.client() != client }
+    s.peers.retain { p => p.client != client }
+    s.pointers.retain { p => p.resource.client() != client }
+    s.keyboards.retain { k => k.resource.client() != client }
+    s.after_removal()
+}
+/// A window begins to leave the screen.
+priv fn Screen.remove(mut s: Screen, i: u64) {
+    if s.canvas(s.windows[i].surface) is .Some(c) { s.windows[i].last = std.mem.take(mut s.canvases[c].picture) }
+    s.windows[i].is_leaving = true
+    s.windows[i].ink_x = (s.windows[i].place.x + s.windows[i].place.width / 2).to_f32()
+    s.windows[i].ink_y = (s.windows[i].place.y + s.windows[i].place.height / 2).to_f32()
+}
+/// Finds others for the pointer and the keyboard if what they were on is gone.
+priv fn Screen.after_removal(mut s: Screen) needs { Native } {
+    if s.cursor is .Some(c) && s.canvas(c).is_none() { s.cursor = .None }
+    if s.hovered is .Some(h) && s.window(h).is_none() {
+        s.hovered = .None
+        s.cursor = .None
+        s.grab = Grab.None
+    }
+    if s.focused is .Some(f) && s.window(f).is_none() {
+        s.focused = .None
+        if s.top() is .Some(i) { s.raise(i) }
+    }
+}
+
+priv fn Screen.handle(mut s: Screen, request: wayland.server.Request) needs { Native } {
+    let resource = request.resource
+    if wayland.server.CompositorRequest.of(request) is .Some(.CreateSurface { id }) {
+        s.canvases.push(Canvas { surface: id })
+    } else if wayland.server.SurfaceRequest.of(request) is .Some(r) {
+        if s.canvas(wayland.server.Surface { resource }) is .Some(i) { s.handle_surface(i, r) }
+    } else if desktop.xdg.server.XdgWmBaseRequest.of(request) is .Some(r) {
+        match r {
+            .GetXdgSurface { id, surface } => id.resource.set_user_data(surface.resource.at),
+            .Pong { .. } => for p in mut s.peers { if p.shell.resource == resource { p.owes = 0 } },
+            .Destroy => resource.destroy(),
+            _ => {},
+        }
+    } else if desktop.xdg.server.XdgSurfaceRequest.of(request) is .Some(r) {
+        match r {
+            .GetToplevel { id } => {
+                let surface = wayland.server.Surface { resource: wayland.server.Resource { at: resource.user_data() } }
+                s.windows.push(Pane { surface, shell: desktop.xdg.server.XdgSurface { resource }, toplevel: id })
+            },
+            .Destroy => resource.destroy(),
+            _ => {},
+        }
+    } else if desktop.xdg.server.XdgToplevelRequest.of(request) is .Some(r) {
+        let .Some(i) = s.windows.find_index({ w => !w.is_leaving && w.toplevel.resource == resource }) else { return }
+        match r {
+            .SetTitle { title } => {
+                s.windows[i].label = s.fonts.line(20.0, title, SMOKE)
+                s.windows[i].stamp = s.fonts.line(20.0, "[$title]", BONE)
+                s.windows[i].title = title.clone()
+            },
+            .Destroy => {
+                s.remove(i)
+                resource.destroy()
+                s.after_removal()
+            },
+            _ => {},
+        }
+    } else if wayland.server.SeatRequest.of(request) is .Some(r) {
+        match r {
+            .GetPointer { id } => s.pointers.push(id),
+            .GetKeyboard { id } => {
+                s.keyboards.push(id)
+                // The clients know what each key means.
+                let nothing = wayland.C.memfd_create(c"keymap", 1)
+                id.send_keymap(wayland.server.KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP, nothing, 0)
+                let _ = wayland.C.close(nothing)
+            },
+            .Release => resource.destroy(),
+            _ => {},
+        }
+    } else if wayland.server.PointerRequest.of(request) is .Some(r) {
+        match r {
+            .SetCursor { surface, hotspot_x, hotspot_y, .. } => {
+                s.cursor = surface
+                s.hotspot_x = hotspot_x
+                s.hotspot_y = hotspot_y
+            },
+            .Release => {
+                s.pointers.retain { p => p.resource != resource }
+                resource.destroy()
+            },
+        }
+    } else if wayland.server.KeyboardRequest.of(request) is .Some(.Release) {
+        s.keyboards.retain { k => k.resource != resource }
+        resource.destroy()
+    } else if wayland.server.RegionRequest.of(request) is .Some(.Destroy) {
+        resource.destroy()
+    } else {
+        request.close_fds()
+    }
+}
+
+priv fn Screen.handle_surface(mut s: Screen, i: u64, request: wayland.server.SurfaceRequest) needs { Native } {
+    match request {
+        .Attach { buffer, .. } => s.canvases[i].attached = if buffer is .Some(b) { b.resource.id() } else { 0 },
+        .Frame { callback } => s.canvases[i].callbacks.push(callback),
+        .Commit => s.commit(i),
+        .Destroy => {
+            let surface = s.canvases[i].surface
+            if s.window(surface) is .Some(w) { s.remove(w) }
+            s.canvases.retain { c => c.surface != surface }
+            surface.resource.destroy()
+            s.after_removal()
+        },
+        _ => {},
+    }
+}
+priv fn Screen.commit(mut s: Screen, i: u64) needs { Native } {
+    let surface = s.canvases[i].surface
+    if s.canvases[i].attached != 0 {
+        let buffer = surface.resource.client().object(s.canvases[i].attached)
+        s.canvases[i].attached = 0
+        if s.canvases[i].picture.load(buffer) { wayland.server.Buffer { resource: buffer }.send_release() }
+    }
+    let .Some(w) = s.window(surface) else { return }
+    let width = s.canvases[i].picture.width
+    let height = s.canvases[i].picture.height
+    if width == 0 {
+        // The window may choose its size.
+        s.windows[w].toplevel.send_configure(0, 0, [])
+        s.windows[w].shell.send_configure(s.display.next_serial())
+    } else if !s.windows[w].is_shown {
+        s.map(w, width, height)
+    }
+}
+/// Copies what is in the client's memory.
+priv fn Picture.load(mut p: Picture, buffer: wayland.server.Resource) -> bool needs { Native } {
+    let shared = wayland.server.ShmBuffer.get(buffer)
+    if shared.is_null() || shared.stride() != shared.width() * 4 { return false }
+    if p.width != shared.width() || p.height != shared.height() { p = Picture.new(shared.width(), shared.height(), 0) }
+    let size = p.pixels.len() * 4
+    // The client may shrink the file under it.
+    shared.begin_access()
+    let _ = System.get_pixels(mut p.pixels, shared.data(), size)
+    shared.end_access()
+    true
+}
+/// Shows a window for the first time.
+priv fn Screen.map(mut s: Screen, i: u64, width: i32, height: i32) needs { Native } {
+    let place = Area { width: width + 2, height: height + TITLE + 1, ..Area {} }
+    place.x = (s.picture.width - place.width) / 4 * 2 + 1
+    place.y = (s.picture.height - place.height) / 4 * 2
+    for (title, x, y) in s.homes {
+        if title == s.windows[i].title {
+            place.x = x
+            place.y = y
+        }
+    }
+    s.windows[i].place = place
+    s.windows[i].width = width
+    s.windows[i].height = height
+    s.windows[i].is_shown = true
+    s.windows[i].ink_x = (place.x + place.width / 2).to_f32()
+    s.windows[i].ink_y = (place.y + place.height / 2).to_f32()
+    s.field.strike(s.windows[i].ink_x, s.windows[i].ink_y, 1.3)
+    s.raise(i)
+}

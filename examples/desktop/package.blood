@@ -1,0 +1,12 @@
+/// A small compositor, its clients, and a script that uses them for a video.
+Package {
+    name: "desktop"
+    src: "src"
+    caps: [.Env, .Fs, .Process, .Stdio]
+    deps: [
+        Dep { name: "wayland", allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: ["memcpy", "read", "write", "posix_openpt", "grantpt", "unlockpt", "ptsname_r", "ioctl"]
+    }
+}

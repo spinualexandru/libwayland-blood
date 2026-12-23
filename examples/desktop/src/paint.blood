@@ -1,0 +1,164 @@
+/// Ink that runs down where the pointer has drawn.
+namespace desktop.paint
+
+pub fn main() -> u8 {
+    provide { std.Unsafe, wayland.C, desktop.System } {
+        provide { wayland.Call } { run() }
+    }
+}
+
+priv fn run() -> u8 needs { desktop.Native } {
+    let .Some(window) = desktop.Window.open("paint", 660, 460) else { return 1 }
+    window.set_cursor(brush())
+    let s = Sheet {}
+    let picture = desktop.Picture {}
+    loop {
+        match window.next() {
+            .Draw { .. } => {
+                if picture.width != window.width || picture.height != window.height {
+                    picture = desktop.Picture.new(window.width, window.height, desktop.BLACK)
+                    s.resize(window.width / desktop.UNIT, window.height / desktop.UNIT)
+                }
+                s.step()
+                s.draw(mut picture)
+                window.show(picture, true)
+            },
+            .Move { x, y } => s.move_to(x / desktop.UNIT.to_f32(), y / desktop.UNIT.to_f32()),
+            .Press => {
+                s.is_down = true
+                s.move_to(s.x, s.y)
+            },
+            .Release => s.is_down = false,
+            .Leave => s.is_down = false,
+            .Close => return 0,
+            _ => {},
+        }
+    }
+}
+
+/// A ring with the size of a line.
+priv fn brush() -> desktop.Picture {
+    let p = desktop.Picture.new(45, 45, 0)
+    for y in 0..p.height {
+        for x in 0..p.width {
+            let far = std.f32.hypot(x.to_f32() - 22.0, y.to_f32() - 22.0)
+            let ring = std.f32.clamp(1.9 - std.f32.max(far - 17.0, 17.0 - far), 0.0, 1.0)
+            let edge = std.f32.clamp(3.4 - std.f32.max(far - 17.0, 17.0 - far), 0.0, 1.0)
+            let dot = std.f32.clamp(2.6 - far, 0.0, 1.0)
+            let at = p.at(x, y)
+            p.pixels[at] = desktop.over(desktop.fade(desktop.BLACK, (edge * 200.0).to_u32()), desktop.fade(desktop.BONE, (std.f32.max(ring, dot) * 256.0).to_u32()))
+        }
+    }
+    p
+}
+
+/// A drop that runs down.
+@derive(Copy)
+priv struct Run { x: f32, y: f32, size: f32, speed: f32 = 0.0, rest: f32, sway: f32 }
+
+priv struct Sheet {
+    width: i32 = 0
+    height: i32 = 0
+    /// How high the ink stands on each unit.
+    ink: Vec<f32> = []
+    /// The same with the drops that are still running.
+    wet: Vec<f32> = []
+    runs: Vec<Run> = []
+    x: f32 = 0.0
+    y: f32 = 0.0
+    is_down: bool = false
+    /// Counts the drops, for chance.
+    count: i32 = 0
+}
+
+/// Keeps what is there already.
+priv fn Sheet.resize(mut s: Sheet, width: i32, height: i32) {
+    let ink: Vec<f32> = Vec.filled((width * height).to_u64(), 0.0f32)
+    for y in 0..std.num.min(height, s.height) {
+        for x in 0..std.num.min(width, s.width) { ink[(y * width + x).to_u64()] = s.ink[(y * s.width + x).to_u64()] }
+    }
+    s.ink = ink
+    s.width = width
+    s.height = height
+}
+
+/// Adds a round heap of ink, unless there is a higher one.
+priv fn heap(mut ink: Vec<f32>, width: i32, height: i32, x: f32, y: f32, size: f32) {
+    let reach = std.f32.ceil(size).to_i32()
+    let middle_x = std.f32.round(x).to_i32()
+    let middle_y = std.f32.round(y).to_i32()
+    for row in std.num.max(middle_y - reach, 0)..std.num.min(middle_y + reach + 1, height) {
+        for column in std.num.max(middle_x - reach, 0)..std.num.min(middle_x + reach + 1, width) {
+            let dx = column.to_f32() - x
+            let dy = row.to_f32() - y
+            let rest = size * size - dx * dx - dy * dy
+            if rest <= 0.0 { continue }
+            let at = (row * width + column).to_u64()
+            ink[at] = std.f32.max(ink[at], std.f32.sqrt(rest))
+        }
+    }
+}
+
+priv fn Sheet.move_to(mut s: Sheet, x: f32, y: f32) {
+    if s.is_down {
+        let far = std.f32.hypot(x - s.x, y - s.y)
+        let steps = std.f32.ceil(far).to_i32() + 1
+        // A fast line is thin.
+        let size = std.f32.clamp(9.5 - far * 0.28, 5.5, 9.0)
+        for i in 0..steps {
+            let share = (i + 1).to_f32() / steps.to_f32()
+            let at_x = std.f32.lerp(s.x, x, share)
+            let at_y = std.f32.lerp(s.y, y, share)
+            heap(mut s.ink, s.width, s.height, at_x, at_y, size + desktop.noise(at_x / 9.0, at_y / 9.0) - 0.5)
+            s.count += 1
+            if desktop.chance(s.count, 7) < 0.021 {
+                let more = desktop.chance(s.count, 8)
+                s.runs.push(Run { x: at_x, y: at_y + 2.0, size: size * (0.42 + 0.26 * more), rest: 24.0 + 95.0 * more, sway: more * 9.0 })
+            }
+        }
+    }
+    s.x = x
+    s.y = y
+}
+
+priv fn Sheet.step(mut s: Sheet) {
+    for r in mut s.runs {
+        // They get slower when most of the ink is used up.
+        r.speed = std.f32.min(r.speed + 0.012 * r.size, 0.03 + r.rest / 42.0)
+        r.rest -= r.speed
+        r.y += r.speed
+        r.x += 0.05 * std.f32.sin(r.y / 13.0 + r.sway)
+        heap(mut s.ink, s.width, s.height, r.x, r.y, r.size * 0.62)
+        if r.rest <= 0.4 { heap(mut s.ink, s.width, s.height, r.x, r.y + 1.0, r.size) }
+    }
+    s.runs.retain { r => r.rest > 0.4 }
+}
+
+priv fn Sheet.draw(mut s: Sheet, mut picture: desktop.Picture) {
+    s.wet = s.ink.clone()
+    for r in s.runs { heap(mut s.wet, s.width, s.height, r.x, r.y + 1.0, r.size) }
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let at = (y * s.width + x).to_u64()
+            let here = s.wet[at]
+            if here <= 0.0 {
+                picture.unit(x, y, 0.0)
+                // A grid of faint dots, like on paper.
+                let place = desktop.Area { x: x * desktop.UNIT, y: y * desktop.UNIT, width: desktop.UNIT, height: desktop.UNIT }
+                if x % 12 == 5 && y % 12 == 4 { picture.fill(place, 0xff3a_3331) }
+                continue
+            }
+            let left = if x > 0 { s.wet[at - 1] } else { here }
+            let right = if x + 1 < s.width { s.wet[at + 1] } else { here }
+            let above = if y > 0 { s.wet[at - s.width.to_u64()] } else { here }
+            let below = if y + 1 < s.height { s.wet[at + s.width.to_u64()] } else { here }
+            let nx = (left - right) * 0.5
+            let ny = (above - below) * 0.5
+            let length = std.f32.sqrt(nx * nx + ny * ny + 1.0)
+            let lit = std.f32.max((-0.5 * nx - 0.62 * ny + 0.6) / length, 0.0)
+            let shine = desktop.shine((-0.3 * nx - 0.42 * ny + 0.86) / length * 1.004)
+            let light = 0.16 + 0.42 * lit + 0.7 * shine
+            picture.unit(x, y, light)
+        }
+    }
+}

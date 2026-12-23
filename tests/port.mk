@@ -46,7 +46,8 @@ check-api: $(LIBRARIES)
 
 # What the repository has of the scanner's work is what it would write now.
 GENERATED_CODE := native/wayland-protocol.c src/client/protocol.blood src/server/protocol.blood \
-	examples/src/xdg_shell_client.blood examples/src/xdg_shell_server.blood
+	examples/src/xdg_shell_client.blood examples/src/xdg_shell_server.blood \
+	examples/desktop/src/xdg.blood examples/desktop/src/xdg_server.blood
 
 check-protocol: $(SCANNER)
 	@mkdir -p $(addprefix $P/protocol/,$(dir $(GENERATED_CODE)))

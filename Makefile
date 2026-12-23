@@ -4,6 +4,8 @@
 #   make            the libraries, the scanner and the headers, in build/
 #   make install    puts those where C programs find them, under $(PREFIX)
 #   make examples   the example programs, in build/examples/
+#   make desktop    the compositor and the clients of the video, in build/desktop/
+#   make video      runs them and makes the video again; needs FFmpeg
 #   make test       every test; needs an upstream checkout in $(UPSTREAM)
 #   make protocol   writes the generated code that is in the repository again
 
@@ -54,6 +56,8 @@ $(SCANNER) -s blood-client wayland.client protocol/wayland.xml $1/src/client/pro
 $(SCANNER) -s blood-server wayland.server protocol/wayland.xml $1/src/server/protocol.blood
 $(SCANNER) -s blood-client wayland.examples.client $(XDG_SHELL) $1/examples/src/xdg_shell_client.blood
 $(SCANNER) -s blood-server wayland.examples.server $(XDG_SHELL) $1/examples/src/xdg_shell_server.blood
+$(SCANNER) -s blood-client desktop.xdg $(XDG_SHELL) $1/examples/desktop/src/xdg.blood
+$(SCANNER) -s blood-server desktop.xdg.server $(XDG_SHELL) $1/examples/desktop/src/xdg_server.blood
 endef
 
 XDG_SHELL := examples/protocol/xdg-shell.xml
@@ -157,6 +161,34 @@ examples: $(EXAMPLES)
 $(EXAMPLES): $(CORE_SOURCES) examples/package.blood $(wildcard examples/src/*.blood)
 	@mkdir -p $(@D)
 	$(BLOOD_BUILD) wayland.examples.$(@F).main -o $@
+
+## The desktop and its video
+
+DESKTOP := $(addprefix $B/desktop/,record term cells drop paint code)
+
+.PHONY: desktop video
+desktop: $(DESKTOP)
+
+$(DESKTOP): $(CORE_SOURCES) examples/desktop/package.blood $(wildcard examples/desktop/src/*.blood)
+	@mkdir -p $(@D)
+	$(BLOOD_BUILD) desktop.$(@F).main -o $@
+
+FFMPEG ?= ffmpeg
+VIDEO := examples/media/desktop
+
+# The script starts the clients by their names, and one of them shows a file from
+# the folder with the sources.
+video: SHELL := bash
+video: .SHELLFLAGS := -o pipefail -c
+video: $(DESKTOP) | $(TEST_RUNTIME_DIR)
+	cd examples/desktop/src && \
+	XDG_RUNTIME_DIR=$(TEST_RUNTIME_DIR) DESKTOP_FONTS=../fonts PATH="$(abspath $B/desktop):$$PATH" record | \
+	$(FFMPEG) -loglevel warning -stats -y \
+		-f rawvideo -pixel_format bgr0 -video_size 1920x1080 -framerate 60 -i - \
+		-vf scale=out_color_matrix=bt709:out_range=tv,format=yuv420p \
+		-colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv \
+		-c:v libx264 -preset slow -crf 18 -movflags +faststart $(abspath $(VIDEO).mp4)
+	$(FFMPEG) -loglevel warning -y -ss 32.8 -i $(VIDEO).mp4 -frames:v 1 -update 1 -vf scale=1280:-1 $(VIDEO).png
 
 ## The tests
 

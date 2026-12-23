@@ -1,0 +1,187 @@
+/// What the user does with the windows.
+namespace desktop
+
+/// Puts a window on top and gives it the keyboard.
+fn Screen.raise(mut s: Screen, i: u64) needs { Native } {
+    let .Ok(window) = try s.windows.remove(i) else { return }
+    let surface = window.surface
+    s.windows.push(window)
+    if s.focused is .Some(f) && f == surface { return }
+    let serial = s.display.next_serial()
+    if s.focused is .Some(f) {
+        for k in s.keyboards { if k.resource.client() == f.resource.client() { k.send_leave(serial, f) } }
+    }
+    for k in s.keyboards {
+        if k.resource.client() != surface.resource.client() { continue }
+        k.send_enter(serial, surface, [])
+        k.send_modifiers(serial, 0, 0, 0, 0)
+    }
+    s.focused = .Some(surface)
+}
+
+/// The highest window at a place.
+fn Screen.under(s: Screen, x: i32, y: i32) -> Option<u64> {
+    let i = s.windows.len()
+    while i > 0 {
+        i -= 1
+        if s.windows[i].is_shown && !s.windows[i].is_leaving && s.windows[i].place.contains(x, y) { return .Some(i) }
+    }
+    .None
+}
+/// The lower right corner stretches a window.
+fn Pane.is_corner(w: Pane, x: i32, y: i32) -> bool { x >= w.place.right() - 18 && y >= w.place.bottom() - 18 }
+priv fn Pane.is_cross(w: Pane, x: i32, y: i32) -> bool { x >= w.place.right() - TITLE && y < w.place.y + TITLE }
+
+pub fn Screen.move_pointer(mut s: Screen, x: f32, y: f32) needs { Native } {
+    if x == s.x && y == s.y { return }
+    s.field.stir(x, y, x - s.x, y - s.y)
+    s.x = x
+    s.y = y
+    let at_x = x.to_i32()
+    let at_y = y.to_i32()
+    let top = s.windows.len()
+    match s.grab {
+        .Move { dx, dy } => {
+            s.windows[top - 1].is_tiled = false
+            s.windows[top - 1].place.x = at_x - dx
+            s.windows[top - 1].place.y = std.num.max(at_y - dy, BAR)
+        },
+        .Stretch { dx, dy } => {
+            let place = s.windows[top - 1].place
+            s.windows[top - 1].place.width = std.num.max(at_x + dx - place.x, 200)
+            s.windows[top - 1].place.height = std.num.max(at_y + dy - place.y, 160)
+        },
+        _ => s.hover(),
+    }
+}
+/// Tells the clients where the pointer is.
+priv fn Screen.hover(mut s: Screen) needs { Native } {
+    let x = s.x.to_i32()
+    let y = s.y.to_i32()
+    let found: Option<wayland.server.Surface> = .None
+    if s.grab is .Client {
+        found = s.hovered
+    } else if s.under(x, y) is .Some(i) && y >= s.windows[i].place.y + TITLE && !s.windows[i].is_corner(x, y) {
+        found = .Some(s.windows[i].surface)
+    }
+    let is_new = found != s.hovered
+    let serial = s.display.next_serial()
+    if is_new && s.hovered is .Some(h) {
+        for p in s.pointers {
+            if p.resource.client() != h.resource.client() { continue }
+            p.send_leave(serial, h)
+            p.send_frame()
+        }
+    }
+    if is_new { s.cursor = .None }
+    s.hovered = found
+    let .Some(surface) = found else { return }
+    let .Some(i) = s.window(surface) else { return }
+    let inner_x = wayland.Fixed.from_f64((s.x - s.windows[i].place.x.to_f32() - 1.0).to_f64())
+    let inner_y = wayland.Fixed.from_f64((s.y - (s.windows[i].place.y + TITLE).to_f32()).to_f64())
+    for p in s.pointers {
+        if p.resource.client() != surface.resource.client() { continue }
+        if is_new { p.send_enter(serial, surface, inner_x, inner_y) } else { p.send_motion(s.time(), inner_x, inner_y) }
+        p.send_frame()
+    }
+}
+
+pub fn Screen.press(mut s: Screen) needs { Native } {
+    s.is_pressed = true
+    let x = s.x.to_i32()
+    let y = s.y.to_i32()
+    let .Some(i) = s.under(x, y) else {
+        s.field.strike(s.x, s.y, 2.2)
+        return
+    }
+    s.raise(i)
+    let top = s.windows.len() - 1
+    let place = s.windows[top].place
+    if s.windows[top].is_cross(x, y) {
+        s.windows[top].toplevel.send_close()
+    } else if s.windows[top].is_corner(x, y) {
+        s.grab = .Stretch { dx: place.right() - x, dy: place.bottom() - y }
+    } else if y < place.y + TITLE {
+        s.grab = .Move { dx: x - place.x, dy: y - place.y }
+    } else {
+        s.grab = Grab.Client
+        s.send_button(wayland.server.POINTER_BUTTON_STATE_PRESSED)
+    }
+}
+pub fn Screen.release(mut s: Screen) needs { Native } {
+    s.is_pressed = false
+    if s.grab is .Client { s.send_button(wayland.server.POINTER_BUTTON_STATE_RELEASED) }
+    s.grab = Grab.None
+    s.hover()
+}
+priv fn Screen.send_button(s: Screen, state: u32) needs { Native } {
+    let .Some(h) = s.hovered else { return }
+    let serial = s.display.next_serial()
+    for p in s.pointers {
+        if p.resource.client() != h.resource.client() { continue }
+        p.send_button(serial, s.time(), BUTTON_LEFT, state)
+        p.send_frame()
+    }
+}
+/// Turns the wheel. More than 0 is down.
+pub fn Screen.scroll(s: Screen, by: f32) needs { Native } {
+    let .Some(h) = s.hovered else { return }
+    for p in s.pointers {
+        if p.resource.client() != h.resource.client() { continue }
+        p.send_axis(s.time(), wayland.server.POINTER_AXIS_VERTICAL_SCROLL, wayland.Fixed.from_f64(by.to_f64()))
+        p.send_frame()
+    }
+}
+
+/// A key goes down or up. With the super key, some are for the compositor.
+pub fn Screen.key(mut s: Screen, key: u32, is_down: bool) needs { Native } {
+    if key == KEY_SUPER {
+        s.is_super_down = is_down
+        return
+    }
+    if s.is_super_down {
+        if !is_down { return }
+        if key == KEY_ENTER { s.is_terminal_due = true }
+        if key == KEY_T { s.tile() }
+        if key == KEY_Q && s.top() is .Some(i) { s.windows[i].toplevel.send_close() }
+        return
+    }
+    let .Some(f) = s.focused else { return }
+    let state = if is_down { wayland.server.KEYBOARD_KEY_STATE_PRESSED } else { wayland.server.KEYBOARD_KEY_STATE_RELEASED }
+    for k in s.keyboards {
+        if k.resource.client() == f.resource.client() { k.send_key(s.display.next_serial(), s.time(), key, state) }
+    }
+}
+
+/// Lets all windows glide next to each other, in up to three columns.
+priv fn Screen.tile(mut s: Screen) {
+    let order: Vec<u64> = []
+    // The order in which the clients came, which is that of their surfaces.
+    for c in s.canvases { if s.window(c.surface) is .Some(i) && s.windows[i].is_shown { order.push(i) } }
+    let count = order.len().to_i32()
+    if count == 0 { return }
+    let columns = std.num.min((count + 1) / 2, 3)
+    let height = s.picture.height - BAR - FOOT
+    let done: i32 = 0
+    for column in 0..columns {
+        // With an odd number, the column in the middle has one less.
+        let rows = if columns == 3 && count == 5 && column == 1 { 1 } else { std.num.min(count - done, (count + columns - 1 - column) / columns) }
+        let rows = if columns == 3 && count == 5 && column != 1 { 2 } else { rows }
+        let left = GAP + column * (s.picture.width - GAP) / columns
+        let right = (column + 1) * (s.picture.width - GAP) / columns
+        for row in 0..rows {
+            let top = BAR + GAP + row * (height - GAP) / rows
+            let bottom = BAR + (row + 1) * (height - GAP) / rows
+            let i = order[(done + row).to_u64()]
+            s.windows[i].is_tiled = true
+            s.windows[i].from = s.windows[i].place
+            // The first pixel of the picture is an even one.
+            let x = left / 2 * 2 + 1
+            let y = top / 2 * 2
+            s.windows[i].to = Area { x, y, width: right / 2 * 2 - x + 1, height: bottom / 2 * 2 - y + 1 }
+            // They start one after the other.
+            s.windows[i].glide = -0.07 * (done + row).to_f32()
+        }
+        done += rows
+    }
+}

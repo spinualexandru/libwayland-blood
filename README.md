@@ -50,6 +50,19 @@ build/examples/compositor rings.ppm &     # prints the name of its display, such
 WAYLAND_DISPLAY=wayland-1 build/examples/window
 ```
 
+### A desktop
+
+[![Five windows next to each other: a terminal, red blood cells, a drop, a painted heart and source code](examples/media/desktop.png)](examples/media/desktop.mp4)
+
+[This video](examples/media/desktop.mp4) shows a larger [compositor](examples/desktop/src/screen.blood) and five clients. All of them are written in Blood, and each window belongs to a process of its own. A [script](examples/desktop/src/record.blood) moves the pointer and types. Before each picture the compositor waits until every client has drawn, so the video says nothing about speed. It has no sound.
+
+```sh
+make desktop    # the programs, in build/desktop/
+make video      # makes the video again; needs FFmpeg
+```
+
+The look is that of [blood-lang.org](https://blood-lang.org). The [fonts](examples/desktop/fonts) are OpenMono, which comes from there, and Anton. Both have the SIL Open Font License.
+
 ## Use it from C
 
 ```sh

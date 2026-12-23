@@ -1,0 +1,208 @@
+/// Pictures, and what can be drawn on them.
+namespace desktop
+
+/// The colors of blood-lang.org.
+pub const BLACK: u32 = 0xff0a_0a0a
+pub const COAL: u32 = 0xff14_1211
+pub const RULE: u32 = 0xff2a_2726
+pub const ASH: u32 = 0xff68_6868
+pub const SMOKE: u32 = 0xff9a_9793
+pub const BONE: u32 = 0xfff4_ede4
+pub const RED: u32 = 0xffdc_1f3a
+
+@derive(Copy, Eq)
+pub struct Area { x: i32 = 0, y: i32 = 0, width: i32 = 0, height: i32 = 0 }
+
+pub fn Area.right(a: Area) -> i32 { a.x + a.width }
+pub fn Area.bottom(a: Area) -> i32 { a.y + a.height }
+pub fn Area.contains(a: Area, x: i32, y: i32) -> bool { x >= a.x && y >= a.y && x < a.right() && y < a.bottom() }
+/// What is in both. This has no width or no height if they do not touch.
+pub fn Area.meet(a: Area, b: Area) -> Area {
+    let x = std.num.max(a.x, b.x)
+    let y = std.num.max(a.y, b.y)
+    Area { x, y, width: std.num.max(std.num.min(a.right(), b.right()) - x, 0), height: std.num.max(std.num.min(a.bottom(), b.bottom()) - y, 0) }
+}
+
+/// Each pixel has opacity, red, green and blue, from the high byte to the low one. The colors are
+/// multiplied with the opacity already.
+@derive(std.Default)
+pub struct Picture { width: i32 = 0, height: i32 = 0, pixels: Vec<u32> = [] }
+
+pub fn Picture.new(width: i32, height: i32, color: u32) -> Picture {
+    Picture { width, height, pixels: Vec.filled(width.to_u64() * height.to_u64(), color) }
+}
+pub fn Picture.area(p: Picture) -> Area { Area { width: p.width, height: p.height } }
+@inline(always)
+pub fn Picture.at(p: Picture, x: i32, y: i32) -> u64 { (y * p.width + x).to_u64() }
+/// Nothing is outside of the picture.
+@inline(always)
+pub fn Picture.pixel(p: Picture, x: i32, y: i32) -> u32 {
+    if x < 0 || y < 0 || x >= p.width || y >= p.height { 0 } else { p.pixels[p.at(x, y)] }
+}
+
+/// `above` over `below`.
+@inline(always)
+@overflow(wrap)
+pub fn over(below: u32, above: u32) -> u32 {
+    let rest = 256 - (above >> 24) - (above >> 31)
+    let even = ((below & 0x00ff_00ff) * rest >> 8) & 0x00ff_00ff
+    let odd = ((below >> 8) & 0x00ff_00ff) * rest & 0xff00_ff00
+    above + (even | odd)
+}
+/// The color with less opacity: 256 keeps it.
+@inline(always)
+@overflow(wrap)
+pub fn fade(color: u32, by: u32) -> u32 {
+    ((color & 0x00ff_00ff) * by >> 8) & 0x00ff_00ff | ((color >> 8) & 0x00ff_00ff) * by & 0xff00_ff00
+}
+/// From `a` to `b`, which are both opaque.
+pub fn blend(a: u32, b: u32, share: f32) -> u32 { over(a, fade(b, (std.f32.clamp(share, 0.0, 1.0) * 256.0).to_u32())) }
+
+pub fn Picture.fill(mut p: Picture, area: Area, color: u32) {
+    let a = p.area().meet(area)
+    if a.width == 0 { return }
+    for y in a.y..a.bottom() {
+        let start = p.at(a.x, y)
+        let row = p.pixels.slice_mut(start, start + a.width.to_u64())
+        for pixel in mut row { pixel = over(pixel, color) }
+    }
+}
+/// The four edges of an area, one pixel wide.
+pub fn Picture.outline(mut p: Picture, a: Area, color: u32) {
+    p.fill(Area { height: 1, ..a }, color)
+    p.fill(Area { y: a.bottom() - 1, height: 1, ..a }, color)
+    p.fill(Area { y: a.y + 1, width: 1, height: a.height - 2, ..a }, color)
+    p.fill(Area { x: a.right() - 1, y: a.y + 1, width: 1, height: a.height - 2 }, color)
+}
+/// Puts another picture on this one.
+pub fn Picture.put(mut p: Picture, above: Picture, x: i32, y: i32) { p.put_part(above, above.area(), x, y) }
+/// Puts a part of another picture on this one, with the corner of that part at `x` and `y`.
+pub fn Picture.put_part(mut p: Picture, above: Picture, part: Area, x: i32, y: i32) {
+    let source = above.area().meet(part)
+    let a = p.area().meet(Area { x, y, width: source.width, height: source.height })
+    if a.width == 0 { return }
+    let width = a.width.to_u64()
+    for row in 0..a.height {
+        let to = p.at(a.x, a.y + row)
+        let from = above.at(a.x - x + source.x, a.y - y + source.y + row)
+        let new = above.pixels.view_of()[from..from + width]
+        let target = p.pixels.slice_mut(to, to + width)
+        for i in 0..width { target[i] = over(target[i], new[i]) }
+    }
+}
+
+/// A shape with smooth edges. It adds up how much of each pixel is to the right of every line of its
+/// outline.
+pub struct Shape { width: i32, height: i32, priv sums: Vec<f32> }
+
+pub fn Shape.new(width: i32, height: i32) -> Shape {
+    Shape { width, height, sums: Vec.filled(((width + 2) * height).to_u64(), 0.0f32) }
+}
+/// The opacity of each pixel, from 0 to 255.
+pub fn Shape.cover(s: Shape) -> Vec<u8> {
+    let cover: Vec<u8> = Vec.with_capacity((s.width * s.height).to_u64())
+    for y in 0..s.height {
+        let sum: f32 = 0.0
+        for x in 0..s.width {
+            sum += s.sums[(y * (s.width + 2) + x).to_u64()]
+            cover.push((std.f32.min(std.f32.max(sum, -sum), 1.0) * 255.0 + 0.5).to_u8())
+        }
+    }
+    cover
+}
+pub fn Shape.line(mut s: Shape, x0: f32, y0: f32, x1: f32, y1: f32) {
+    if y0 == y1 { return }
+    let sign: f32 = if y0 < y1 { 1.0 } else { -1.0 }
+    let (top_x, top, low_x, low) = if y0 < y1 { (x0, y0, x1, y1) } else { (x1, y1, x0, y0) }
+    let slope = (low_x - top_x) / (low - top)
+    let last = s.width.to_f32()
+    let first_row = std.f32.max(std.f32.floor(top), 0.0).to_i32()
+    let end_row = std.f32.clamp(std.f32.ceil(low), 0.0, s.height.to_f32()).to_i32()
+    for row in first_row..end_row {
+        let from = std.f32.max(row.to_f32(), top)
+        let to = std.f32.min(row.to_f32() + 1.0, low)
+        let share = (to - from) * sign
+        let a = std.f32.clamp(top_x + (from - top) * slope, 0.0, last)
+        let b = std.f32.clamp(top_x + (to - top) * slope, 0.0, last)
+        s.span(row, std.f32.min(a, b), std.f32.max(a, b), share)
+    }
+}
+/// The line goes from `left` to `right` within one row of pixels.
+priv fn Shape.span(mut s: Shape, row: i32, left: f32, right: f32, share: f32) {
+    let at = row * (s.width + 2)
+    let first = std.f32.floor(left)
+    let cells = std.f32.ceil(right) - first
+    if cells <= 1.0 {
+        let inside = 1.0 - ((left + right) / 2.0 - first)
+        s.add(at + first.to_i32(), share * inside)
+        s.add(at + first.to_i32() + 1, share * (1.0 - inside))
+        return
+    }
+    let per_cell = share / (right - left)
+    // How much is covered from this line on, up to the end of each cell.
+    let before: f32 = 0.0
+    for i in 0..cells.to_i32() {
+        let cell = first + i.to_f32()
+        let from = std.f32.max(cell, left)
+        let to = std.f32.min(cell + 1.0, right)
+        let here = per_cell * (to - from)
+        let inside = here * (cell + 1.0 - (from + to) / 2.0)
+        s.add(at + cell.to_i32(), before + inside)
+        before = here - inside
+    }
+    s.add(at + first.to_i32() + cells.to_i32(), before)
+}
+@inline(always)
+priv fn Shape.add(mut s: Shape, at: i32, amount: f32) { s.sums[at.to_u64()] += amount }
+
+pub fn Shape.curve(mut s: Shape, x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32) {
+    let bend = std.f32.hypot(x0 - 2.0 * cx + x1, y0 - 2.0 * cy + y1)
+    let steps = std.f32.ceil(std.f32.sqrt(bend * 1.6)) + 1.0
+    let x = x0
+    let y = y0
+    for i in 1..steps.to_i32() + 1 {
+        let t = i.to_f32() / steps
+        let u = 1.0 - t
+        let next_x = u * u * x0 + 2.0 * u * t * cx + t * t * x1
+        let next_y = u * u * y0 + 2.0 * u * t * cy + t * t * y1
+        s.line(x, y, next_x, next_y)
+        x = next_x
+        y = next_y
+    }
+}
+/// Fills what is inside of these corners, which are `scale` times as far from `x` and `y`.
+pub fn Picture.polygon(mut p: Picture, corners: [(f32, f32)], x: f32, y: f32, scale: f32, color: u32) {
+    let shape = Shape.new(p.width, p.height)
+    for i in 0..corners.len() {
+        let (ax, ay) = corners[i]
+        let (bx, by) = corners[(i + 1) % corners.len()]
+        shape.line(x + ax * scale, y + ay * scale, x + bx * scale, y + by * scale)
+    }
+    p.cover(0, 0, p.width, shape.cover(), color)
+}
+/// Cuts the corners to parts of a circle and draws the edge around them.
+pub fn Picture.round(mut p: Picture, radius: f32, edge: u32) {
+    let size = std.f32.ceil(radius).to_i32()
+    for y in 0..size {
+        for x in 0..size {
+            let far = std.f32.hypot(radius - x.to_f32() - 0.5, radius - y.to_f32() - 0.5)
+            let inside = (std.f32.clamp(radius - far + 0.5, 0.0, 1.0) * 256.0).to_u32()
+            let line = std.f32.clamp(1.5 - std.f32.max(radius - 0.5 - far, far - radius + 0.5), 0.0, 1.0)
+            for (at_x, at_y) in [(x, y), (p.width - 1 - x, y), (x, p.height - 1 - y), (p.width - 1 - x, p.height - 1 - y)] {
+                let at = p.at(at_x, at_y)
+                p.pixels[at] = fade(blend(p.pixels[at], edge, line), inside)
+            }
+        }
+    }
+}
+pub fn Picture.cover(mut p: Picture, x: i32, y: i32, width: i32, cover: [u8], color: u32) {
+    for i in 0..cover.len() {
+        if cover[i] == 0 { continue }
+        let at_x = x + (i % width.to_u64()).to_i32()
+        let at_y = y + (i / width.to_u64()).to_i32()
+        if !p.area().contains(at_x, at_y) { continue }
+        let at = p.at(at_x, at_y)
+        let share = cover[i].to_u32()
+        p.pixels[at] = over(p.pixels[at], fade(color, share + (share >> 7)))
+    }
+}

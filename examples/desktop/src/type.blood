@@ -1,0 +1,58 @@
+/// The three fonts, and lines of text with stamps in them.
+namespace desktop
+
+pub struct Fonts { mono: Font, bold: Font, wide: Font }
+
+/// Reads the fonts from the folder that the variable `DESKTOP_FONTS` names.
+pub fn Fonts.open() -> Fonts needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let folder = std.sys.Env.var("DESKTOP_FONTS") ?? "examples/desktop/fonts"
+    Fonts {
+        mono: Font.open("$folder/OpenMono-Kinky.ttf")?
+        bold: Font.open("$folder/OpenMono-Bold.ttf")?
+        wide: Font.open("$folder/Anton-Regular.ttf")?
+    }
+}
+
+priv fn upper(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..text.len() { out.push_byte(std.text.ascii_upper(text.byte(i))) }
+    out.to_str() ?? ""
+}
+
+/// A line of text on nothing. What is in brackets becomes a stamp: `a [small compositor].`
+pub fn Fonts.line(mut f: Fonts, size: f32, text: str, color: u32) -> Picture {
+    let room = std.f32.ceil(size * 0.2).to_i32()
+    let base = room + std.f32.round(size).to_i32()
+    let width = f.mono.width(text, size) + size * 0.6 * text.split("[").len().to_f32()
+    let p = Picture.new(width.to_i32() + 2 * room, base + std.f32.ceil(size * 0.5).to_i32(), 0)
+    let x = room.to_f32()
+    let parts = text.replace("]", "[").split("[")
+    for i in 0..parts.len() {
+        let words: view str = parts[i]
+        if i % 2 == 0 {
+            x = p.write(mut f.mono, size, x, base, words, color)
+        } else {
+            let s = stamp(mut f.bold, size, upper(words), x)
+            let edge = stamp_room(size)
+            p.put(s, std.f32.round(x).to_i32() - edge, base - std.f32.round(size * 0.985).to_i32() - edge)
+            x += (s.width - 2 * edge).to_f32()
+        }
+    }
+    p
+}
+
+/// The drop and a word next to it, `high` pixels from the top of the letters to their feet.
+pub fn Fonts.lockup(mut f: Fonts, high: i32, text: str) -> Picture {
+    // The letters of this font have 1760 of 2048 parts of its size.
+    let size = high.to_f32() * 2048.0 / 1760.0
+    let drop = drop_mark((high.to_f32() * 0.7).to_i32(), RED)
+    let gap = high / 7
+    let word = Picture.new(std.f32.ceil(f.wide.width(text, size)).to_i32(), high + high / 6, 0)
+    let _ = word.write(mut f.wide, size, 0.0, high, text, RED)
+    let rough = high.to_f32() * 0.009
+    let room: i32 = 4
+    let p = Picture.new(drop.width + gap + word.width + 2 * room, word.height + 2 * room, 0)
+    p.print(drop, room, room + high - drop.height, rough, high.to_f32() * 0.12, 3.0)
+    p.print(word, room + drop.width + gap, room, rough, high.to_f32() * 0.12, 9.0)
+    p
+}

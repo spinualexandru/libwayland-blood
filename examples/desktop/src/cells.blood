@@ -1,0 +1,194 @@
+/// Red blood cells on their way through a vein. They make room for the pointer.
+namespace desktop.cells
+
+priv const COUNT: u64 = 26
+
+pub fn main() -> u8 {
+    provide { std.Unsafe, wayland.C, desktop.System } {
+        provide { wayland.Call } { run() }
+    }
+}
+
+priv fn run() -> u8 needs { desktop.Native } {
+    let .Some(window) = desktop.Window.open("cells", 660, 440) else { return 1 }
+    let v = Vein { cells: [Cell.new(i.to_i32()) for i in 0..COUNT] }
+    let picture = desktop.Picture {}
+    loop {
+        match window.next() {
+            .Draw { time } => {
+                if picture.width != window.width || picture.height != window.height {
+                    picture = desktop.Picture.new(window.width, window.height, desktop.BLACK)
+                }
+                v.step(picture.width.to_f32() / desktop.UNIT.to_f32(), picture.height.to_f32() / desktop.UNIT.to_f32())
+                v.draw(mut picture, time)
+                window.show(picture, true)
+            },
+            .Move { x, y } => v.pointer = .Some((x / desktop.UNIT.to_f32(), y / desktop.UNIT.to_f32())),
+            .Leave => v.pointer = .None,
+            .Press => v.burst = 1.0,
+            .Close => return 0,
+            _ => {},
+        }
+    }
+}
+
+/// All lengths are in units of the halftone.
+@derive(Copy)
+priv struct Cell {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    dx: f32 = 0.0
+    dy: f32 = 0.0
+    /// The way it goes when nothing disturbs it, from 0 at the top to 1.
+    lane: f32
+    /// How close it is, from 0 to 1. Close ones are larger, brighter and faster.
+    near: f32
+    /// How it is turned, and how fast it turns.
+    turn: f32
+    tilt: f32
+    spin: f32
+    is_new: bool = true
+}
+priv fn Cell.new(i: i32) -> Cell {
+    // The far ones come first, so that the others are drawn over them.
+    let near = (i.to_f32() + 0.5) / COUNT.to_f32()
+    Cell { lane: desktop.chance(i, 1), near, turn: desktop.chance(i, 2) * 6.0, tilt: desktop.chance(i, 3) * 6.0, spin: 0.012 + 0.02 * desktop.chance(i, 4) }
+}
+priv fn Cell.radius(c: Cell) -> f32 { 9.0 + 31.0 * c.near * c.near }
+
+priv struct Vein {
+    cells: Vec<Cell>
+    pointer: Option<(f32, f32)> = .None
+    /// Is 1 after a click and fades away.
+    burst: f32 = 0.0
+}
+
+priv fn Vein.step(mut v: Vein, width: f32, height: f32) {
+    for i in 0..v.cells.len() {
+        let c = v.cells[i]
+        let radius = c.radius()
+        let x = c.x
+        let y = c.y
+        let home = radius * 0.4 + c.lane * (height - radius * 0.8)
+        if c.is_new {
+            x = desktop.chance(i.to_i32(), 5) * width
+            y = home
+        }
+        let dx = c.dx + (0.35 + 1.5 * c.near - c.dx) * 0.035
+        let dy = c.dy + (home - y) * 0.0009 - c.dy * 0.03
+        let spin = c.spin
+        if v.pointer is .Some((pointer_x, pointer_y)) {
+            let away_x = x - pointer_x
+            let away_y = y - pointer_y
+            let far = std.f32.max(std.f32.hypot(away_x, away_y), 1.0)
+            let reach = radius + 46.0 + 80.0 * v.burst
+            if far < reach {
+                let push = (1.0 - far / reach) * (0.34 + 2.2 * v.burst) * (0.5 + c.near)
+                dx += away_x / far * push
+                dy += away_y / far * push
+                spin = std.f32.min(spin + push * 0.012, 0.16)
+            }
+        }
+        x += dx
+        y += dy
+        if x > width + radius { x = -radius }
+        if x < -radius { x = width + radius }
+        v.cells[i].x = x
+        v.cells[i].y = y
+        v.cells[i].dx = dx
+        v.cells[i].dy = dy
+        v.cells[i].turn += spin
+        v.cells[i].tilt += spin * 0.61
+        v.cells[i].spin = spin + (0.02 - spin) * 0.01
+        v.cells[i].is_new = false
+    }
+    v.burst *= 0.9
+}
+
+priv fn Vein.draw(v: Vein, mut picture: desktop.Picture, time: f32) {
+    let wide = picture.width / desktop.UNIT
+    let high = picture.height / desktop.UNIT
+    // The current, faintly. It is the same for each square of nine units.
+    let current: Vec<f32> = Vec.filled((wide / 3 + 1).to_u64(), 0.0f32)
+    for row in 0..high {
+        if row % 3 == 0 {
+            for i in 0..current.len() {
+                let x = i.to_f32() * 3.0 + 1.5
+                let y = row.to_f32() + 1.5
+                let streak = desktop.noise(x / 46.0 - time * 1.3, y / 7.0) * desktop.noise(x / 90.0 - time * 0.7, y / 30.0)
+                current[i] = streak * 0.13 - 0.015
+            }
+        }
+        for column in 0..wide { picture.unit(column, row, current[(column / 3).to_u64()]) }
+    }
+    for c in v.cells { draw_cell(mut picture, c) }
+}
+
+/// No part of a cell is farther from its middle than this along the axis, in radii.
+priv const THICK: f32 = 0.38
+
+/// How far a place is from the surface of a cell. It is a ring with a thinner middle. `high` goes along
+/// the axis and `wide` away from it, both in radii.
+@inline(always)
+priv fn distance(wide: f32, high: f32) -> f32 {
+    let ring = std.f32.hypot(wide - 0.63, high) - 0.36
+    let middle = std.f32.max(std.f32.max(high, -high) - 0.13, wide - 0.63)
+    let h = std.f32.max(0.16 - std.f32.max(ring - middle, middle - ring), 0.0) / 0.16
+    std.f32.min(ring, middle) - h * h * 0.04
+}
+
+priv fn draw_cell(mut picture: desktop.Picture, c: Cell) {
+    let radius = c.radius()
+    let (sine, cosine) = std.f32.sin_cos(c.turn)
+    let (up, along) = std.f32.sin_cos(c.tilt)
+    let ax = sine * along
+    let ay = up
+    let az = cosine * along
+    let size = std.f32.ceil(radius).to_i32()
+    let middle_x = std.f32.round(c.x).to_i32()
+    let middle_y = std.f32.round(c.y).to_i32()
+    let depth = 0.42 + 0.58 * c.near
+    for row in -size..size + 1 {
+        for column in -size..size + 1 {
+            let x = column.to_f32() / radius
+            let y = row.to_f32() / radius
+            let flat = x * x + y * y
+            if flat > 1.0 { continue }
+            // The line of sight meets the cell between these two places, as the cell is flat.
+            let end = std.f32.sqrt(1.0 - flat)
+            let z = -end
+            let base = x * ax + y * ay
+            if az > 0.01 {
+                z = std.f32.max(z, (-THICK - base) / az)
+                end = std.f32.min(end, (THICK - base) / az)
+            } else if az < -0.01 {
+                z = std.f32.max(z, (THICK - base) / az)
+                end = std.f32.min(end, (-THICK - base) / az)
+            }
+            let far: f32 = 1.0
+            while far >= 0.012 && z <= end {
+                let high = base + z * az
+                far = distance(std.f32.sqrt(std.f32.max(flat + z * z - high * high, 0.0)), high)
+                z += std.f32.max(far * 0.95, 0.004)
+            }
+            if far >= 0.012 { continue }
+            // The surface looks away from the ring, or up from the middle.
+            let high = x * ax + y * ay + z * az
+            let wide = std.f32.sqrt(std.f32.max(flat + z * z - high * high, 0.0001))
+            let e: f32 = 0.02
+            let out_high = distance(wide, high + e) - distance(wide, high - e)
+            let out_wide = (distance(wide + e, high) - distance(wide - e, high)) / wide
+            let nx = out_high * ax + out_wide * (x - high * ax)
+            let ny = out_high * ay + out_wide * (y - high * ay)
+            let nz = out_high * az + out_wide * (z - high * az)
+            let length = std.f32.max(std.f32.sqrt(nx * nx + ny * ny + nz * nz), 0.0001)
+            let lit = std.f32.max((-0.5 * nx - 0.62 * ny - 0.6 * nz) / length, 0.0)
+            let shine = desktop.shine((-0.28 * nx - 0.35 * ny - 0.894 * nz) / length)
+            let light = 0.07 + 0.52 * lit * (0.84 + 0.16 * lit) + 0.42 * shine
+            let u = middle_x + column
+            let v = middle_y + row
+            if u < 0 || v < 0 { continue }
+            picture.unit(u, v, light * depth)
+        }
+    }
+}

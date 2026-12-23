@@ -1,0 +1,145 @@
+/// The wallpaper: plumes of ink in still water, with a name on them.
+namespace desktop
+
+/// Water without ink, and with more and more of it.
+priv const WATER: [u32; 4] = [0xff0a_0a0a, 0xff35_0912, 0xff7a_1223, 0xffdc_1f3a]
+/// How many sizes the dots have from each of these colors to the next one.
+priv const SIZES: u64 = 64
+
+/// A ring that runs through the water. It gets wider and weaker with each picture.
+@derive(Copy)
+priv struct Wave { x: f32, y: f32, age: f32 = 0.0, strength: f32 }
+
+pub struct Field {
+    /// The water goes away and comes back in this time, in seconds.
+    pub tide: f32 = 60.0
+    /// The number of dots next to each other and below each other.
+    priv columns: i32
+    priv rows: i32
+    /// How far the water was pushed at each dot.
+    priv push_x: Vec<f32>
+    priv push_y: Vec<f32>
+    priv waves: Vec<Wave> = []
+    /// A dot for each size and color, one after the other.
+    priv dots: Vec<u32>
+    /// The name, where it is, and how much of it there is to see.
+    priv mark: Picture
+    priv mark_x: i32
+    priv mark_y: i32
+    priv mark_share: f32 = 1.0
+}
+
+pub fn Field.new(width: i32, height: i32, move mark: Picture, mark_x: i32, mark_y: i32) -> Field {
+    // There is one more in the shifted rows.
+    let columns = width / PITCH + 1
+    let rows = height / PITCH
+    let count = (columns * rows).to_u64()
+    let dots: Vec<u32> = []
+    for i in 0..3 * SIZES {
+        let size = dot_size((i % SIZES).to_f32() / SIZES.to_f32())
+        for at in 0..PITCH * PITCH { dots.push(over(WATER[i / SIZES], fade(WATER[i / SIZES + 1], dot(size, at % PITCH, at / PITCH)))) }
+    }
+    Field { columns, rows, push_x: Vec.filled(count, 0.0f32), push_y: Vec.filled(count, 0.0f32), dots, mark, mark_x, mark_y }
+}
+
+/// Something moved through the water by `dx` and `dy` and is at `x` and `y` now.
+pub fn Field.stir(mut f: Field, x: f32, y: f32, dx: f32, dy: f32) {
+    let reach: i32 = 16
+    let middle_x = (x / PITCH.to_f32()).to_i32()
+    let middle_y = (y / PITCH.to_f32()).to_i32()
+    for row in std.num.max(middle_y - reach, 0)..std.num.min(middle_y + reach + 1, f.rows) {
+        for column in std.num.max(middle_x - reach, 0)..std.num.min(middle_x + reach + 1, f.columns) {
+            let far = std.f32.hypot((column - middle_x).to_f32(), (row - middle_y).to_f32()) / reach.to_f32()
+            let share = std.f32.max(1.0 - far * far, 0.0)
+            let at = (row * f.columns + column).to_u64()
+            f.push_x[at] = std.f32.clamp(f.push_x[at] + dx * share * share * 0.55, -90.0, 90.0)
+            f.push_y[at] = std.f32.clamp(f.push_y[at] + dy * share * share * 0.55, -90.0, 90.0)
+        }
+    }
+}
+/// Something fell into the water.
+pub fn Field.strike(mut f: Field, x: f32, y: f32, strength: f32) { f.waves.push(Wave { x, y, strength }) }
+
+/// Goes on to the next picture. The name is only there while nothing is in front of it.
+pub fn Field.step(mut f: Field, is_covered: bool) {
+    f.mark_share = std.f32.clamp(f.mark_share + if is_covered { -0.03 } else { 0.022 }, 0.0, 1.0)
+    for i in 0..f.push_x.len() {
+        f.push_x[i] *= 0.955
+        f.push_y[i] *= 0.955
+    }
+    for w in mut f.waves { w.age += 1.0 / 75.0 }
+    f.waves.retain { w => w.age < 1.0 }
+}
+
+/// How strong the waves are at a place, and how far they push it out.
+priv fn Field.swell(f: Field, x: f32, y: f32) -> (f32, f32, f32) {
+    let swell: f32 = 0.0
+    let dx: f32 = 0.0
+    let dy: f32 = 0.0
+    for w in f.waves {
+        let far = std.f32.max(std.f32.hypot(x - w.x, y - w.y), 1.0)
+        let rest = 1.0 - w.age
+        let front = 30.0 + 900.0 * (1.0 - rest * rest)
+        let band = 36.0 + 90.0 * w.age
+        let off = (far - front) / band
+        if off > 3.0 || off < -3.0 { continue }
+        let here = std.f32.exp(-off * off) * std.f32.pow(rest, 1.6) * w.strength
+        swell += here
+        dx += (x - w.x) / far * here * 46.0
+        dy += (y - w.y) / far * here * 46.0
+    }
+    (swell, dx, dy)
+}
+
+/// Draws the water with the name on it. The ink keeps away from the `windows`.
+pub fn Field.draw(f: Field, mut p: Picture, time: f32, windows: [Area]) {
+    let drift = std.f32.sin(time / f.tide * std.f32.TAU) * f.tide / std.f32.TAU
+    let line: Vec<u32> = Vec.filled((f.columns * PITCH).to_u64(), BLACK)
+    let tones: Vec<u64> = Vec.filled(f.columns.to_u64(), 0u64)
+    for row in 0..f.rows {
+        let shift = (row & 1) * (PITCH / 2)
+        for column in 0..f.columns {
+            let at = (row * f.columns + column).to_u64()
+            let x = (column * PITCH + PITCH / 2 - shift).to_f32()
+            let y = (row * PITCH + PITCH / 2).to_f32()
+            let tone = f.tone(x, y, f.push_x[at], f.push_y[at], drift) * room(x, y, windows)
+            tones[column.to_u64()] = (tone * (3 * SIZES).to_f32()).to_u64()
+        }
+        for i in 0..PITCH {
+            let to: u64 = 0
+            for tone in tones {
+                let from = (tone * PITCH.to_u64() + i.to_u64()) * PITCH.to_u64()
+                for k in 0..PITCH.to_u64() { line[to + k] = f.dots[from + k] }
+                to += PITCH.to_u64()
+            }
+            let start = p.at(0, row * PITCH + i)
+            let width = p.width.to_u64()
+            let _ = std.slice.copy_from(mut p.pixels.slice_mut(start, start + width), line.view_of()[shift.to_u64()..shift.to_u64() + width])
+        }
+    }
+    let x = (f.mark_x + f.mark.width / 2).to_f32()
+    let y = (f.mark_y + f.mark.height / 2).to_f32()
+    if f.mark_share > 0.0 { p.develop(f.mark, f.mark_x, f.mark_y, f.mark_share, x, y) }
+}
+/// How much ink is at a place, from 0 to less than 1.
+priv fn Field.tone(f: Field, x: f32, y: f32, push_x: f32, push_y: f32, time: f32) -> f32 {
+    let (swell, dx, dy) = f.swell(x, y)
+    let u = (x - push_x - dx) / 540.0
+    let v = (y - push_y - dy) / 540.0
+    let bend = clouds(u * 1.3 + time * 0.012, v * 1.3 + 7.0) - 0.5
+    let plume = clouds(u * 1.6 + bend * 0.9 + 3.3, v * 0.85 + bend * 0.7 - time * 0.024)
+    // Moving water is brighter.
+    let stir = std.f32.min(std.f32.hypot(push_x, push_y) / 90.0, 1.0)
+    let ink = std.f32.smoothstep(0.42, 0.84, plume + stir * 0.1) * (0.33 + 0.2 * stir)
+    std.f32.min(ink + swell * (0.14 + ink * 1.3), 0.98)
+}
+/// Is 0 at the edge of a window and 1 far away from all.
+priv fn room(x: f32, y: f32, windows: [Area]) -> f32 {
+    let room: f32 = 1.0
+    for w in windows {
+        let dx = std.f32.max(std.f32.max(w.x.to_f32() - x, x - w.right().to_f32()), 0.0)
+        let dy = std.f32.max(std.f32.max(w.y.to_f32() - y, y - w.bottom().to_f32()), 0.0)
+        room = std.f32.min(room, 0.12 + std.f32.hypot(dx, dy) / 80.0)
+    }
+    room
+}
