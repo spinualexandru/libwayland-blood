@@ -81,7 +81,7 @@ LINK_NAMES := $(basename $(SONAMES))
 .PHONY: libraries
 libraries: $(LIBRARIES)
 
-CORE_SOURCES := workspace.blood package.blood $(wildcard native/*.c) \
+CORE_SOURCES := workspace.blood package.blood $(wildcard native/*.c native/*.h) cabi/include/wayland-util.h \
 	$(filter-out %_tests.blood,$(wildcard src/*.blood src/*/*.blood))
 
 # One archive holds the C entry points of three libraries. The fourth calls the
@@ -189,6 +189,14 @@ video: $(DESKTOP) | $(TEST_RUNTIME_DIR)
 		-colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv \
 		-c:v libx264 -preset slow -crf 18 -movflags +faststart $(abspath $(VIDEO).mp4)
 	$(FFMPEG) -loglevel warning -y -ss 32.8 -i $(VIDEO).mp4 -frames:v 1 -update 1 -vf scale=1280:-1 $(VIDEO).png
+
+# Blood verifies the whole workspace's lockfile before any build or check,
+# even though only the scanner imports xml.
+.PHONY: fetch
+fetch:
+	$(BLOOD) pkg fetch
+
+$(SCANNER) $B/libwayland.a $B/libwayland-cursor.a $(EXAMPLES) $(DESKTOP) check: | fetch
 
 ## The tests
 

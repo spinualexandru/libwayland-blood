@@ -1,1 +1,1 @@
-Workspace { members: [".", "cabi", "cabi/cursor", "scanner", "examples", "examples/desktop"] }
+Workspace { members: [".", "cabi", "cabi/cursor", "scanner", "examples", "examples/desktop"], toolchain: "0.0.23" }
