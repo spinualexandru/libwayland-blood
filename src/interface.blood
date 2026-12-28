@@ -55,8 +55,10 @@ pub fn Message.created_type(m: Message) -> Interface needs { std.Unsafe } {
 
 /// The interface version this message appeared in.
 pub fn Message.since(m: Message) -> i32 needs { std.Unsafe, C } {
-    // Most messages are from version 1, which the signature leaves out.
-    if load<u8>(m.signature(), 0) > '9' { return 1 }
+    // Most messages are from version 1, which the signature leaves out, or from one with a single digit.
+    let first: u8 = load(m.signature(), 0)
+    if first > '9' { return 1 }
+    if first > '0' && load<u8>(m.signature(), 1) > '9' { return (first - '0').to_i32() }
     let since = C.atoi(m.signature())
     if since == 0 { 1 } else { since }
 }

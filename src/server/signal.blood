@@ -119,7 +119,13 @@ pub fn PrivSignal.get(s: PrivSignal, notify: u64) -> Listener needs { std.Unsafe
 @inline(always) pub fn PrivSignal.detach(s: PrivSignal) needs { std.Unsafe } { s.listeners().remove() }
 
 /// Calls every listener. This reverses their order for the next time, as in upstream.
+@inline(always)
 pub fn PrivSignal.emit(s: PrivSignal, data: u64) needs { std.Unsafe, wayland.Call } {
+    // Most signals have no listeners.
+    if !s.listeners().is_empty() || !s.waiting().is_empty() { s.call_all(data) }
+}
+
+priv fn PrivSignal.call_all(s: PrivSignal, data: u64) needs { std.Unsafe, wayland.Call } {
     s.waiting().insert_list(s.listeners())
     s.listeners().init()
     // Take one listener at a time, so callbacks can remove any of the others.
@@ -133,7 +139,12 @@ pub fn PrivSignal.emit(s: PrivSignal, data: u64) needs { std.Unsafe, wayland.Cal
 
 /// Calls every listener for the last time. Each is unlinked first, because many programs free
 /// their destroy listeners without removing them.
+@inline(always)
 pub fn PrivSignal.final_emit(s: PrivSignal, data: u64) needs { std.Unsafe, wayland.Call } {
+    if !s.listeners().is_empty() { s.call_last(data) }
+}
+
+priv fn PrivSignal.call_last(s: PrivSignal, data: u64) needs { std.Unsafe, wayland.Call } {
     while !s.listeners().is_empty() {
         let link = s.listeners().next()
         link.remove()

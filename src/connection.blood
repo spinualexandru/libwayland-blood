@@ -111,7 +111,7 @@ pub fn Connection.flush(c: Connection) -> i32 needs { std.Unsafe, C } {
     let output = c.output()
     let start = output.tail()
     while output.len() > 0 {
-        let control_len = c.build_control()
+        let control_len = if c.fds_out().len() > 0 { c.build_control() } else { 0 }
         // Descriptors travel with at least one byte. While more than one batch is waiting, send
         // them ahead of the data, so no message arrives before its descriptors.
         let count: u64 = if control_len >= CONTROL_SIZE {
@@ -132,7 +132,7 @@ pub fn Connection.flush(c: Connection) -> i32 needs { std.Unsafe, C } {
         while sent == -1 && errno() == EINTR { sent = C.sendmsg(c.fd(), msg, MSG_NOSIGNAL | MSG_DONTWAIT) }
         if sent == -1 { return -1 }
 
-        c.fds_out().close_fds(MAX_FDS_OUT)
+        if control_len > 0 { c.fds_out().close_fds(MAX_FDS_OUT) }
         output.consume(sent.to_u64())
     }
 
@@ -145,7 +145,6 @@ pub fn Connection.flush(c: Connection) -> i32 needs { std.Unsafe, C } {
 /// Puts the next batch of descriptors into the control message and returns its length.
 priv fn Connection.build_control(c: Connection) -> u64 needs { std.Unsafe, C } {
     let size = std.num.min(c.fds_out().len(), MAX_FDS_OUT * 4)
-    if size == 0 { return 0 }
     c.control().set_rights(size)
     c.fds_out().peek(c.control().data(), size)
     CMSG_HEADER + size
@@ -158,8 +157,10 @@ pub fn Connection.read(c: Connection) -> i32 needs { std.Unsafe, C } {
     if input.len() == 0 { input.rewind() }
     loop {
         let waiting = input.len().to_i32()
-        if input.is_full() { return waiting }
-        if !input.reserve(1) { return -1 }
+        if !input.is_roomy(1) {
+            if input.is_full() { return waiting }
+            if !input.reserve(1) { return -1 }
+        }
 
         let msg = c.msg()
         msg.set_name(0, 0)
@@ -173,8 +174,9 @@ pub fn Connection.read(c: Connection) -> i32 needs { std.Unsafe, C } {
         if got < 0 { return if errno() == EAGAIN && waiting > 0 { waiting } else { -1 } }
 
         // A read that brings descriptors stops behind them. Any other short one has emptied the socket.
-        let is_last = msg.first_control().is_null() && got.to_u64() < input.capacity() - input.len()
-        if !c.take_control(msg) { return -1 }
+        let has_fds = !msg.first_control().is_null()
+        let is_last = !has_fds && got.to_u64() < input.capacity() - input.len()
+        if has_fds && !c.take_control(msg) { return -1 }
         input.produce(got.to_u64())
         if is_last {
             // What the next read would say. An event that nothing can be done with fails with it.

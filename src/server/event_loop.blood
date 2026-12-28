@@ -10,6 +10,9 @@ priv const LOOP_SIZE: u64 = 192
 
 @inline(always) pub fn EventLoop.is_null(l: EventLoop) -> bool { l.at == 0 }
 @inline(always) priv fn EventLoop.epoll_fd(l: EventLoop) -> i32 needs { std.Unsafe } { wayland.load(l.at, 0) }
+/// How many 32-bit words a `struct epoll_event` takes. That depends on the CPU, which Blood only finds
+/// out while the program runs, so the loop asks once and remembers.
+@inline(always) priv fn EventLoop.stride(l: EventLoop) -> u64 needs { std.Unsafe } { wayland.load<u32>(l.at, 4).to_u64() }
 /// The sources to look at again after every dispatch.
 @inline(always) priv fn EventLoop.checks(l: EventLoop) -> wayland.List { wayland.List { at: l.at + 8 } }
 @inline(always) priv fn EventLoop.idles(l: EventLoop) -> wayland.List { wayland.List { at: l.at + 24 } }
@@ -95,12 +98,11 @@ priv const EPOLL_CTL_MOD: i32 = 3
 /// How many events one `epoll_wait` can report. Each takes up to 4 words of its 128-word buffer.
 priv const MAX_EVENTS: i32 = 32
 
-/// A `struct epoll_event` in 32-bit words. Where the source goes depends on the CPU.
-priv fn epoll_event(events: u32, source: u64) -> [u32; 4] {
-    let at = std.os.epoll_layout(std.os.host_cpu()).data_at
+/// A `struct epoll_event` in 32-bit words. The source is in the last two on every CPU.
+priv fn EventLoop.epoll_event(l: EventLoop, events: u32, source: u64) -> [u32; 4] needs { std.Unsafe } {
     let words: [u32; 4] = [events, 0, 0, 0]
-    words[at] = source.to_u32()
-    words[at + 1] = (source >> 32).to_u32()
+    words[l.stride() - 2] = source.to_u32()
+    words[l.stride() - 1] = (source >> 32).to_u32()
     words
 }
 
@@ -119,7 +121,7 @@ priv fn EventSource.watch(s: EventSource, mask: u32) -> EventSource needs { std.
         wayland.C.free(s.at)
         return none
     }
-    if wayland.C.epoll_ctl(s.event_loop().epoll_fd(), EPOLL_CTL_ADD, s.fd(), epoll_event(epoll_events(mask), s.at)) < 0 {
+    if wayland.C.epoll_ctl(s.event_loop().epoll_fd(), EPOLL_CTL_ADD, s.fd(), s.event_loop().epoll_event(epoll_events(mask), s.at)) < 0 {
         let _ = wayland.C.close(s.fd())
         wayland.C.free(s.at)
         return none
@@ -142,7 +144,7 @@ pub fn EventLoop.add_fd(l: EventLoop, fd: i32, mask: u32, func: u64 = 0, data: u
 
 /// Changes what a descriptor source waits for. -1 sets `errno`.
 pub fn EventSource.fd_update(s: EventSource, mask: u32) -> i32 needs { std.Unsafe, wayland.C } {
-    wayland.C.epoll_ctl(s.event_loop().epoll_fd(), EPOLL_CTL_MOD, s.fd(), epoll_event(epoll_events(mask), s.at))
+    wayland.C.epoll_ctl(s.event_loop().epoll_fd(), EPOLL_CTL_MOD, s.fd(), s.event_loop().epoll_event(epoll_events(mask), s.at))
 }
 
 priv const O_CLOEXEC: i32 = 0o2000000
@@ -200,7 +202,7 @@ pub fn EventSource.remove(s: EventSource) needs { std.Unsafe, wayland.C } {
     let l = s.event_loop()
     // Closing is not enough: epoll goes on watching while a duplicate is open.
     if s.fd() >= 0 {
-        let _ = wayland.C.epoll_ctl(l.epoll_fd(), EPOLL_CTL_DEL, s.fd(), epoll_event(0, 0))
+        let _ = wayland.C.epoll_ctl(l.epoll_fd(), EPOLL_CTL_DEL, s.fd(), l.epoll_event(0, 0))
         let _ = wayland.C.close(s.fd())
         s.set_fd(-1)
     }
@@ -235,6 +237,7 @@ pub fn EventLoop.create() -> EventLoop needs { std.Unsafe, wayland.C } {
         return EventLoop { at: 0 }
     }
     wayland.store(l.at, 0, fd)
+    wayland.store(l.at, 4, std.os.epoll_layout(std.os.host_cpu()).stride.to_u32())
     l.checks().init()
     l.idles().init()
     l.removed().init()
@@ -265,41 +268,42 @@ pub fn EventLoop.destroy(l: EventLoop) needs { wayland.Native } {
 /// Runs idle callbacks, waits up to `timeout` milliseconds for events (-1: forever, 0: not at all)
 /// and calls the sources that are ready. False sets `errno`.
 pub fn EventLoop.dispatch(l: EventLoop, timeout: i32) -> bool needs { wayland.Native } {
-    l.dispatch_idle()
+    // Mostly there is nothing in the lists.
+    if !l.idles().is_empty() { l.dispatch_idle() }
 
     let events: [u32; 128] = [0; 128]
     let count = l.wait(mut events, timeout)
     if count < 0 { return false }
 
     // Timers go first, so no other source can cancel one that is due.
+    let stride = l.stride()
     let timers = l.timers().source()
     for i in 0..count.to_u64() {
-        if ready(events, i) == timers {
+        if ready(events, i * stride, stride) == timers {
             if !l.timers().dispatch() { return false }
             break
         }
     }
-    let stride = std.os.epoll_layout(std.os.host_cpu()).stride
     for i in 0..count.to_u64() {
-        let s = ready(events, i)
+        let s = ready(events, i * stride, stride)
         // An earlier callback may have removed it.
         if s.fd() != -1 { let _ = s.dispatch(events[i * stride]) }
     }
 
-    l.free_removed()
-    l.dispatch_idle()
-    while l.check_again() {}
+    if !l.removed().is_empty() { l.free_removed() }
+    if !l.idles().is_empty() { l.dispatch_idle() }
+    if !l.checks().is_empty() { while l.check_again() {} }
     true
 }
 
-/// The source of event `i`.
-priv fn ready(events: [u32; 128], i: u64) -> EventSource {
-    let layout = std.os.epoll_layout(std.os.host_cpu())
-    let at = i * layout.stride + layout.data_at
-    EventSource { at: events[at].to_u64() | events[at + 1].to_u64() << 32 }
+/// The source of the event at `at`.
+@inline(always)
+priv fn ready(events: [u32; 128], at: u64, stride: u64) -> EventSource {
+    EventSource { at: events[at + stride - 2].to_u64() | events[at + stride - 1].to_u64() << 32 }
 }
 
 /// Waits for events and returns how many there are. -1 sets `errno`.
+@inline(always)
 priv fn EventLoop.wait(l: EventLoop, mut events: [u32; 128], timeout: i32) -> i32 needs { std.Unsafe, wayland.C } {
     let left = timeout
     let deadline = wayland.Timespec { sec: 0, nsec: 0 }
@@ -457,7 +461,7 @@ priv fn Timers.open(t: Timers) -> bool needs { std.Unsafe, wayland.C } {
     if s.fd() != -1 { return true }
     let fd = wayland.C.timerfd_create(wayland.CLOCK_MONOTONIC, O_CLOEXEC | O_NONBLOCK)
     if fd < 0 { return false }
-    if wayland.C.epoll_ctl(s.event_loop().epoll_fd(), EPOLL_CTL_ADD, fd, epoll_event(EPOLLIN, s.at)) < 0 {
+    if wayland.C.epoll_ctl(s.event_loop().epoll_fd(), EPOLL_CTL_ADD, fd, s.event_loop().epoll_event(EPOLLIN, s.at)) < 0 {
         let _ = wayland.C.close(fd)
         return false
     }

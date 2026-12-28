@@ -8,7 +8,7 @@ namespace wayland.server
 @repr(transparent)
 pub struct Display { pub at: u64 }
 
-priv const DISPLAY_SIZE: u64 = 392
+priv const DISPLAY_SIZE: u64 = 384
 
 @inline(always) pub fn Display.is_null(d: Display) -> bool { d.at == 0 }
 /// The loop that serves the display. Programs can add their own sources to it.
@@ -20,14 +20,14 @@ priv const DISPLAY_SIZE: u64 = 392
 /// The serial number that was given out last.
 @inline(always) pub fn Display.serial(d: Display) -> u32 needs { std.Unsafe } { wayland.load(d.at, 16) }
 /// The registries that clients asked for, by [[Resource.link]].
-@inline(always) priv fn Display.registries(d: Display) -> wayland.List { wayland.List { at: d.at + 24 } }
-@inline(always) priv fn Display.globals(d: Display) -> wayland.List { wayland.List { at: d.at + 40 } }
+@inline(always) priv fn Display.registries(d: Display) -> wayland.List { wayland.List { at: d.at + 88 } }
+@inline(always) priv fn Display.globals(d: Display) -> wayland.List { wayland.List { at: d.at + 368 } }
 @inline(always) priv fn Display.sockets(d: Display) -> wayland.List { wayland.List { at: d.at + 56 } }
 /// The list of connected clients, by [[Client.link]].
 @inline(always) pub fn Display.client_list(d: Display) -> wayland.List { wayland.List { at: d.at + 72 } }
-@inline(always) priv fn Display.loggers(d: Display) -> wayland.List { wayland.List { at: d.at + 88 } }
+@inline(always) priv fn Display.loggers(d: Display) -> wayland.List { wayland.List { at: d.at + 24 } }
 /// The clients that have something to send, by [[Client.flush_link]], in the order they connected.
-@inline(always) priv fn Display.unflushed(d: Display) -> wayland.List { wayland.List { at: d.at + 368 } }
+@inline(always) priv fn Display.unflushed(d: Display) -> wayland.List { wayland.List { at: d.at + 40 } }
 @inline(always) priv fn Display.destroy_signal(d: Display) -> PrivSignal { PrivSignal { at: d.at + 104 } }
 @inline(always) priv fn Display.client_created_signal(d: Display) -> PrivSignal { PrivSignal { at: d.at + 136 } }
 /// The formats for shared memory that [[Display.add_shm_format]] added, an array of `u32`.
@@ -52,11 +52,11 @@ priv const DISPLAY_SIZE: u64 = 392
 /// The clients that have something to report, by [[Client.waiting_link]].
 @inline(always) priv fn Display.waiting(d: Display) -> wayland.List { wayland.List { at: d.at + 320 } }
 /// Whether the program has called it. From then on it hears of everything there.
-@inline(always) priv fn Display.has_events(d: Display) -> bool needs { std.Unsafe } { wayland.load(d.at, 336) }
-@inline(always) priv fn Display.set_has_events(d: Display) needs { std.Unsafe } { wayland.store(d.at, 336, true) }
+@inline(always) priv fn Display.has_events(d: Display) -> bool needs { std.Unsafe } { wayland.load(d.at, 9) }
+@inline(always) priv fn Display.set_has_events(d: Display) needs { std.Unsafe } { wayland.store(d.at, 9, true) }
 /// Whether [[Display.terminate]] woke the loop there.
-@inline(always) priv fn Display.is_stopped(d: Display) -> bool needs { std.Unsafe } { wayland.load(d.at, 337) }
-@inline(always) priv fn Display.set_stopped(d: Display, on: bool) needs { std.Unsafe } { wayland.store(d.at, 337, on) }
+@inline(always) priv fn Display.is_stopped(d: Display) -> bool needs { std.Unsafe } { wayland.load(d.at, 10) }
+@inline(always) priv fn Display.set_stopped(d: Display, on: bool) needs { std.Unsafe } { wayland.store(d.at, 10, on) }
 /// The client that the last event was about, if that was its last one.
 @inline(always) priv fn Display.leaving(d: Display) -> Client needs { std.Unsafe } { Client { at: wayland.load(d.at, 344) } }
 @inline(always) priv fn Display.set_leaving(d: Display, c: Client) needs { std.Unsafe } { wayland.store(d.at, 344, c.at) }
@@ -72,7 +72,10 @@ priv fn Display.set_bound(d: Display, g: Global, r: Resource) needs { std.Unsafe
 @repr(transparent)
 pub struct Client { pub at: u64 }
 
-priv const CLIENT_SIZE: u64 = 592
+// A program that wakes up finds little in the processor's caches, so what every message needs is
+// together at the front, here and in the display.
+
+priv const CLIENT_SIZE: u64 = 584
 
 @inline(always) pub fn Client.is_null(c: Client) -> bool { c.at == 0 }
 @inline(always) priv fn Client.connection(c: Client) -> wayland.Connection needs { std.Unsafe } { wayland.Connection { at: wayland.load(c.at, 0) } }
@@ -82,45 +85,46 @@ priv const CLIENT_SIZE: u64 = 592
 @inline(always) priv fn Client.display_resource(c: Client) -> Resource needs { std.Unsafe } { Resource { at: wayland.load(c.at, 24) } }
 @inline(always) priv fn Client.set_display_resource(c: Client, r: Resource) needs { std.Unsafe } { wayland.store(c.at, 24, r.at) }
 /// The client's place in [[Display.client_list]].
-@inline(always) pub fn Client.link(c: Client) -> wayland.List { wayland.List { at: c.at + 32 } }
-@inline(always) pub fn Client.from_link(link: wayland.List) -> Client { Client { at: link.at - 32 } }
-@inline(always) priv fn Client.objects(c: Client) -> wayland.ObjectMap { wayland.ObjectMap { at: c.at + 48 } }
+@inline(always) pub fn Client.link(c: Client) -> wayland.List { wayland.List { at: c.at + 144 } }
+@inline(always) pub fn Client.from_link(link: wayland.List) -> Client { Client { at: link.at - 144 } }
+@inline(always) priv fn Client.objects(c: Client) -> wayland.ObjectMap { wayland.ObjectMap { at: c.at + 40 } }
 /// The client's place in [[Display.unflushed]].
-@inline(always) priv fn Client.flush_link(c: Client) -> wayland.List { wayland.List { at: c.at + 568 } }
-@inline(always) priv fn Client.from_flush_link(link: wayland.List) -> Client { Client { at: link.at - 568 } }
-/// Tells which of two clients connected first.
-@inline(always) priv fn Client.number(c: Client) -> u32 needs { std.Unsafe } { wayland.load(c.at, 584) }
-@inline(always) priv fn Client.destroy_signal(c: Client) -> PrivSignal { PrivSignal { at: c.at + 104 } }
-@inline(always) priv fn Client.destroy_late_signal(c: Client) -> PrivSignal { PrivSignal { at: c.at + 136 } }
+@inline(always) priv fn Client.flush_link(c: Client) -> wayland.List { wayland.List { at: c.at + 96 } }
+@inline(always) priv fn Client.from_flush_link(link: wayland.List) -> Client { Client { at: link.at - 96 } }
+@inline(always) priv fn Client.destroy_signal(c: Client) -> PrivSignal { PrivSignal { at: c.at + 160 } }
+@inline(always) priv fn Client.destroy_late_signal(c: Client) -> PrivSignal { PrivSignal { at: c.at + 192 } }
 /// The process that opened the connection. A client that got its socket from another process, such
 /// as a launcher, has that one's.
-@inline(always) pub fn Client.credentials(c: Client) -> wayland.Ucred needs { std.Unsafe } { wayland.load(c.at, 168) }
+@inline(always) pub fn Client.credentials(c: Client) -> wayland.Ucred needs { std.Unsafe } { wayland.load(c.at, 224) }
+/// Tells which of two clients connected first.
+@inline(always) priv fn Client.number(c: Client) -> u32 needs { std.Unsafe } { wayland.load(c.at, 36) }
 /// Whether the client gets no more events and will be disconnected after the current request.
-@inline(always) priv fn Client.has_failed(c: Client) -> bool needs { std.Unsafe } { wayland.load(c.at, 180) }
-@inline(always) priv fn Client.fail(c: Client) needs { std.Unsafe } { wayland.store(c.at, 180, true) }
-@inline(always) priv fn Client.resource_created_signal(c: Client) -> PrivSignal { PrivSignal { at: c.at + 184 } }
-@inline(always) pub fn Client.user_data(c: Client) -> u64 needs { std.Unsafe } { wayland.load(c.at, 216) }
-@inline(always) priv fn Client.user_data_destructor(c: Client) -> u64 needs { std.Unsafe } { wayland.load(c.at, 224) }
+@inline(always) priv fn Client.has_failed(c: Client) -> bool needs { std.Unsafe } { wayland.load(c.at, 32) }
+@inline(always) priv fn Client.fail(c: Client) needs { std.Unsafe } { wayland.store(c.at, 32, true) }
+@inline(always) priv fn Client.resource_created_signal(c: Client) -> PrivSignal { PrivSignal { at: c.at + 112 } }
+@inline(always) pub fn Client.user_data(c: Client) -> u64 needs { std.Unsafe } { wayland.load(c.at, 240) }
+@inline(always) priv fn Client.user_data_destructor(c: Client) -> u64 needs { std.Unsafe } { wayland.load(c.at, 248) }
 
 /// Puts the arguments of an event into the client's own scratch space and returns their address. A
 /// number takes the low half of its slot.
 priv fn event_args(c: Client, a: u64, b: u64 = 0, d: u64 = 0) -> u64 needs { std.Unsafe } {
-    wayland.store(c.at, 232, [a, b, d])
-    c.at + 232
+    wayland.store(c.at, 256, [a, b, d])
+    c.at + 256
 }
 /// Room for the text of an error.
-@inline(always) priv fn Client.text(c: Client) -> u64 { c.at + 256 }
+@inline(always) priv fn Client.text(c: Client) -> u64 { c.at + 440 }
 priv const TEXT_SIZE: u64 = 128
 
 /// The client's place in [[Display.waiting]].
-@inline(always) priv fn Client.waiting_link(c: Client) -> wayland.List { wayland.List { at: c.at + 384 } }
+@inline(always) priv fn Client.waiting_link(c: Client) -> wayland.List { wayland.List { at: c.at + 568 } }
+@inline(always) priv fn Client.from_waiting_link(link: wayland.List) -> Client { Client { at: link.at - 568 } }
 /// Whether the program does not know yet that the client is there.
-@inline(always) priv fn Client.is_new(c: Client) -> bool needs { std.Unsafe } { wayland.load(c.at, 400) }
-@inline(always) priv fn Client.set_new(c: Client, on: bool) needs { std.Unsafe } { wayland.store(c.at, 400, on) }
+@inline(always) priv fn Client.is_new(c: Client) -> bool needs { std.Unsafe } { wayland.load(c.at, 33) }
+@inline(always) priv fn Client.set_new(c: Client, on: bool) needs { std.Unsafe } { wayland.store(c.at, 33, on) }
 /// Whether the program has to hear that the connection is lost.
-@inline(always) priv fn Client.is_gone(c: Client) -> bool needs { std.Unsafe } { wayland.load(c.at, 401) }
+@inline(always) priv fn Client.is_gone(c: Client) -> bool needs { std.Unsafe } { wayland.load(c.at, 34) }
 /// Room for the arguments of an event from the program.
-@inline(always) priv fn Client.words(c: Client) -> u64 { c.at + 408 }
+@inline(always) priv fn Client.words(c: Client) -> u64 { c.at + 280 }
 
 /// `struct wl_resource`: the server's end of a protocol object. Old programs still use its fields up
 /// to the version directly.
@@ -427,7 +431,7 @@ priv fn Client.leave(c: Client) needs { wayland.Native } {
     if !c.display().has_events() { return c.destroy() }
     // An error explains to the client why.
     c.flush()
-    wayland.store(c.at, 401, true)
+    wayland.store(c.at, 34, true)
     c.await_turn()
 }
 
@@ -475,7 +479,7 @@ priv fn Client.serve(c: Client, mask: u32) needs { wayland.Native } {
 /// runs often, not one behind a row of conditions.
 @inline(never)
 priv fn Client.handle_requests(c: Client) needs { wayland.Native } {
-    loop {
+    while c.connection().pending_input() >= 8 {
         if c.handle_plain_request() { continue }
         let .Some(request) = c.take_request() else { break }
         request.handle()
@@ -635,9 +639,9 @@ pub fn Client.create(d: Display, fd: i32) -> Client needs { wayland.Native } {
         wayland.C.free(c.at)
         return Client { at: 0 }
     }
-    let number = wayland.load<u32>(d.at, 384).wrapping_add(1)
-    wayland.store(d.at, 384, number)
-    wayland.store(c.at, 584, number)
+    let number = wayland.load<u32>(d.at, 20).wrapping_add(1)
+    wayland.store(d.at, 20, number)
+    wayland.store(c.at, 36, number)
     d.client_list().prev().insert(c.link())
     c.set_new(true)
     c.await_turn()
@@ -655,7 +659,7 @@ priv fn Client.open(c: Client, fd: i32) -> bool needs { wayland.Native } {
         source.remove()
         return false
     }
-    wayland.store(c.at, 168, credentials)
+    wayland.store(c.at, 224, credentials)
     let connection = wayland.Connection.create(fd, c.display().max_buffer_size())
     if connection.at == 0 {
         source.remove()
@@ -703,8 +707,8 @@ pub fn Client.for_each_resource(c: Client, visit: Resource -> bool) needs { std.
 /// Keeps an address with the client. The `wl_user_data_destroy_func_t` at `destroy` is called with
 /// it when the client goes, unless that is 0.
 pub fn Client.set_user_data(c: Client, data: u64, destroy: u64) needs { std.Unsafe } {
-    wayland.store(c.at, 216, data)
-    wayland.store(c.at, 224, destroy)
+    wayland.store(c.at, 240, data)
+    wayland.store(c.at, 248, destroy)
 }
 
 /// Limits the client's buffers to `size` bytes, rounded up to a power of two and at least 4096.
@@ -1336,7 +1340,7 @@ pub fn Display.read_event(d: Display, mut request: Request, timeout: i32 = -1) -
 /// handlers deal with what is theirs.
 priv fn Display.client_event(d: Display, mut request: Request) -> Report needs { wayland.Native } {
     while !d.waiting().is_empty() {
-        let c = Client { at: d.waiting().next().at - 384 }
+        let c = Client.from_waiting_link(d.waiting().next())
         if c.is_new() {
             c.set_new(false)
             return .Connected { client: c }

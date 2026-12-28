@@ -175,11 +175,15 @@ pub fn dupfd_cloexec(fd: i32, min: i32) -> i32 needs { std.Unsafe, C } {
 }
 
 /// `recvmsg`, with every received descriptor close-on-exec. -1 sets `errno`.
+@inline(always)
 pub fn recvmsg_cloexec(fd: i32, msg: MsgHdr, flags: i32) -> i64 needs { std.Unsafe, C } {
     let got = C.hook_recvmsg(fd, msg, flags | MSG_CMSG_CLOEXEC)
-    if got >= 0 { return got }
-    if errno() != EINVAL { return -1 }
+    if got < 0 && errno() == EINVAL { recvmsg_then_cloexec(fd, msg, flags) } else { got }
+}
 
+/// [[recvmsg_cloexec]] for kernels without the flag.
+@cold
+priv fn recvmsg_then_cloexec(fd: i32, msg: MsgHdr, flags: i32) -> i64 needs { std.Unsafe, C } {
     let len = C.hook_recvmsg(fd, msg, flags)
     if len == -1 { return -1 }
     if msg.control() == 0 { return len }

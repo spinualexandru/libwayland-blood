@@ -121,6 +121,7 @@ pub fn Room.put_bytes(mut to: Room, from: u64, size: u32) -> bool needs { std.Un
 @inline(always) pub fn Ring.get_iov(r: Ring, iov: u64) -> u64 needs { std.Unsafe } { r.spans(iov, r.wrap(r.tail()), r.wrap(r.head())) }
 
 /// The stretch of storage from `from` to `to`, split where it wraps.
+@inline(always)
 priv fn Ring.spans(r: Ring, iov: u64, from: u64, to: u64) -> u64 needs { std.Unsafe } {
     let data = r.data()
     store(iov, 0, data + from)
@@ -150,6 +151,11 @@ priv fn Ring.fit(r: Ring, size: u64) -> u32 needs { std.Unsafe } {
     let most = r.max_size_bits()
     if most > 0 { std.num.min(bits, most) } else { bits }
 }
+
+/// Whether the storage has the default size and room for more than `size` bytes, as it nearly always
+/// does. Then [[Ring.is_full]] is false and [[Ring.reserve]] has nothing to do.
+@inline(always)
+pub fn Ring.is_roomy(r: Ring, size: u64) -> bool needs { std.Unsafe } { r.size_bits() == DEFAULT_SIZE_BITS && r.len() + size < DEFAULT_BUFFER_SIZE }
 
 /// Whether a bounded buffer is as full as it may get.
 pub fn Ring.is_full(r: Ring) -> bool needs { std.Unsafe } {
