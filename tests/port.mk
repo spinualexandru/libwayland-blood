@@ -4,7 +4,7 @@
 P := $B/port-tests
 
 PORT_TESTS := shm-test cursor-test egl-test trap-test trace-test logger-test stream-test fixes-test memory-test
-PORT_CHECKS := $(PORT_TESTS:%=run-%) run-examples check-install check-api check-protocol check-entries check-dtd
+PORT_CHECKS := $(PORT_TESTS:%=run-%) run-examples check-install check-api check-inlined check-protocol check-entries check-dtd
 
 .PHONY: test-port $(PORT_CHECKS)
 test-port: $(PORT_CHECKS)
@@ -44,6 +44,11 @@ check-install: all
 # The index of the API is complete, and right about where everything is.
 check-api: $(LIBRARIES)
 	@sh tests/api.sh $B/lib && echo "ok   api.tsv"
+
+# Messages take a third to two thirds longer if every access to memory calls the check
+# for null. `load` in src/native.blood says when that happens, and what helps.
+check-inlined: $(CLIENT) $(SERVER)
+	@sh tests/inlined.sh $^ && echo "ok   null check inlined"
 
 # What the repository has of the scanner's work is what it would write now.
 GENERATED_CODE := native/wayland-protocol.c src/client/protocol.blood src/server/protocol.blood \
