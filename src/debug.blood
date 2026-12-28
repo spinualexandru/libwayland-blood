@@ -2,6 +2,7 @@
 namespace wayland
 
 /// A copy of the NUL-terminated string at `s`.
+@inline(never)
 pub fn c_bytes(s: u64) -> std.bytes.Bytes needs { C } {
     let out = std.bytes.Bytes.new()
     push_c(mut out, s)
@@ -9,6 +10,7 @@ pub fn c_bytes(s: u64) -> std.bytes.Bytes needs { C } {
 }
 
 /// Appends the NUL-terminated string at `s`.
+@inline(never)
 pub fn push_c(mut out: std.bytes.Bytes, s: u64) needs { C } {
     let len = C.strlen(s)
     if len == 0 { return }
@@ -28,6 +30,7 @@ pub fn c_equals(s: u64, text: str) -> bool needs { std.Unsafe } {
 }
 
 /// Whether the environment variable `name` is a comma-separated list with `token` in it.
+@inline(never)
 pub fn env_lists(name: std.ffi.CStr, token: str) -> bool needs { C } {
     let value = C.getenv(name)
     if value == 0 { return false }
@@ -39,6 +42,7 @@ pub fn env_lists(name: std.ffi.CStr, token: str) -> bool needs { C } {
 }
 
 /// Whether the environment variable `name` is set to anything but an empty string.
+@inline(never)
 priv fn env_is_set(name: std.ffi.CStr) -> bool needs { C } {
     let value = C.getenv(name)
     value != 0 && C.strlen(value) > 0
@@ -47,6 +51,7 @@ priv fn env_is_set(name: std.ffi.CStr) -> bool needs { C } {
 /// Whether `WAYLAND_DEBUG` asks for the messages of `side`, which is `client` or `server`. This
 /// also settles whether the trace is colored: on a terminal, unless `FORCE_COLOR` or `NO_COLOR`
 /// says otherwise.
+@inline(never)
 pub fn debug_requested(side: str) -> bool needs { std.Unsafe, C } {
     let wanted = env_lists(c"WAYLAND_DEBUG", side) || env_lists(c"WAYLAND_DEBUG", "1")
     if wanted && C.isatty(C.fileno(C.stderr_at().read())) != 0 { C.debug_color_at().write(1) }
@@ -56,6 +61,7 @@ pub fn debug_requested(side: str) -> bool needs { std.Unsafe, C } {
 }
 
 /// Whether trace lines name the thread. `WAYLAND_DEBUG` is read once per process.
+@inline(never)
 priv fn debug_threads() -> bool needs { std.Unsafe, C } {
     if C.debug_tid_at().read() < 0 {
         C.debug_tid_at().write(if env_lists(c"WAYLAND_DEBUG", "thread_id") { 1 } else { 0 })
@@ -85,6 +91,7 @@ pub struct Trace {
 }
 
 /// Appends the time of day.
+@inline(never)
 priv fn push_time(mut out: std.bytes.Bytes, color: bool) needs { C } {
     let now = Timespec.now(CLOCK_REALTIME)
     if color { out.push_bytes(GREEN) }
@@ -216,6 +223,7 @@ priv fn push_argument(mut out: std.bytes.Bytes, arg: Argument, kind: ArgType, in
 }
 
 /// Appends `n` with at least `width` digits.
+@inline(never)
 priv fn push_padded(mut out: std.bytes.Bytes, n: i64, width: u64) {
     let digits: u64 = 1
     let rest = n / 10
@@ -231,6 +239,7 @@ priv fn push_padded(mut out: std.bytes.Bytes, n: i64, width: u64) {
 }
 
 /// Appends a fixed-point number with all of its 8 decimals.
+@inline(never)
 priv fn push_fixed(mut out: std.bytes.Bytes, f: Fixed) {
     let raw = f.raw.to_i64()
     if raw < 0 { out.push_byte('-') }

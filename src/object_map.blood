@@ -57,6 +57,7 @@ pub const MAP_ENTRY_ZOMBIE: u32 = 1
 @derive(Copy)
 priv struct Place { table: Array, index: u32 }
 
+@inline(always)
 priv fn ObjectMap.place(m: ObjectMap, id: u32) -> Place {
     if id < SERVER_ID_START {
         Place { table: m.client_entries(), index: id }
@@ -71,6 +72,7 @@ priv fn ObjectMap.place(m: ObjectMap, id: u32) -> Place {
 @inline(always) priv fn used_word(data: u64, flags: u32) -> u64 { data | (flags.to_u64() & 1) << 1 }
 
 /// Makes `m` an empty map for one side of a connection.
+@inline(never)
 pub fn ObjectMap.init(m: ObjectMap, side: u32) needs { std.Unsafe } {
     m.client_entries().init()
     m.server_entries().init()
@@ -79,6 +81,7 @@ pub fn ObjectMap.init(m: ObjectMap, side: u32) needs { std.Unsafe } {
 }
 
 /// Frees both tables, but none of the objects in them.
+@inline(never)
 pub fn ObjectMap.release(m: ObjectMap) needs { std.Unsafe, C } {
     m.client_entries().release()
     m.server_entries().release()
@@ -114,6 +117,7 @@ pub fn ObjectMap.insert_new(m: ObjectMap, flags: u32, data: u64) -> u32 needs { 
 }
 
 /// Stores `data` under an id the other side picked. False sets `errno`: ids must be used in order.
+@inline(always)
 pub fn ObjectMap.insert_at(m: ObjectMap, flags: u32, id: u32, data: u64) -> bool needs { std.Unsafe, C } {
     let p = m.place(id)
     if !p.table.reach(p.index) { return false }
@@ -159,6 +163,7 @@ pub fn ObjectMap.reserve_new(m: ObjectMap, id: u32) -> bool needs { std.Unsafe, 
 
 /// Frees an id this side picked, for [[ObjectMap.insert_new]] to use again. The other side's ids
 /// are left alone.
+@inline(always)
 pub fn ObjectMap.remove(m: ObjectMap, id: u32) needs { std.Unsafe } {
     let own = if id < SERVER_ID_START { CLIENT_SIDE } else { SERVER_SIDE }
     if m.side() != own { return }
@@ -178,6 +183,7 @@ pub fn ObjectMap.word(m: ObjectMap, id: u32) -> u64 needs { std.Unsafe } {
 }
 
 /// The entry stored under `id`. A free or unknown id gives a zero entry.
+@inline(always)
 pub fn ObjectMap.entry(m: ObjectMap, id: u32) -> MapEntry needs { std.Unsafe } {
     let p = m.place(id)
     let index = p.index.to_u64()
@@ -185,6 +191,7 @@ pub fn ObjectMap.entry(m: ObjectMap, id: u32) -> MapEntry needs { std.Unsafe } {
     entry_of(slot(p.table, index))
 }
 
+@inline(always)
 priv fn entry_of(word: u64) -> MapEntry {
     if word & SLOT_FREE != 0 { return MapEntry { data: 0, flags: 0 } }
     MapEntry { data: word & ~SLOT_TAG, flags: ((word & SLOT_FLAG) >> 1).to_u32() }

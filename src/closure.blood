@@ -54,7 +54,7 @@ pub const ENOMEM: i32 = 12
 @inline(always) pub fn Closure.set_proxy(c: Closure, proxy: u64) needs { std.Unsafe } { store(c.at, 200, proxy) }
 
 /// What the message's signature says.
-@inline(always) pub fn Closure.signature(c: Closure) -> Signature needs { std.Unsafe } { load(c.at, 208) }
+@inline(always) pub fn Closure.signature(c: Closure) -> Signature needs { std.Unsafe } { load_whole(c.at, 208) }
 
 /// A closure for `message`, which has the signature `s`, with `extra` more bytes behind it. A null
 /// one sets `errno`.
@@ -73,7 +73,7 @@ priv fn Closure.create(message: Message, s: Signature, extra: u64) -> Closure ne
     }
     store(c.at, 0, s.count.to_u32())
     store(c.at, 8, message.at)
-    store(c.at, 208, s)
+    store_whole(c.at, 208, s)
     c.forget_fds()
     c
 }
@@ -338,7 +338,7 @@ pub fn Closure.invoke(c: Closure, target: Object, opcode: u32, data: u64) needs 
     }
 
     // C ignores what a slot holds behind a 32-bit number.
-    call_handler(handler, data, target.at, load(c.arg(0).at, 0), c.count())
+    call_handler(handler, data, target.at, c.arg(0).at, c.count())
     c.forget_fds()
 }
 

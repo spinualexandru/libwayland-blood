@@ -162,7 +162,7 @@ pub fn wl_display_dispatch(display: wayland.client.Display) -> i32 {
 
 /// The time a C caller passed by address, where 0 means to wait forever.
 priv fn timespec(at: u64) -> Option<wayland.Timespec> needs { std.Unsafe } {
-    if at == 0 { .None } else { .Some(wayland.load(at, 0)) }
+    if at == 0 { .None } else { .Some(wayland.Timespec.load(at)) }
 }
 
 @export("wl_display_dispatch_timeout")
@@ -223,7 +223,7 @@ pub fn wl_display_get_error(display: wayland.client.Display) -> i32 {
 pub fn wl_display_get_protocol_error(display: wayland.client.Display, interface: u64, id: u64) -> u32 {
     provide { std.Unsafe, wayland.C } {
         let e = display.protocol_error()
-        if interface != 0 { wayland.store(interface, 0, e.interface) }
+        if interface != 0 { wayland.store(interface, 0, e.interface.at) }
         if id != 0 { wayland.store(id, 0, e.id) }
         e.code
     }

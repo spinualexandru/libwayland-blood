@@ -199,7 +199,11 @@ priv fn Theme.add(t: Theme, name: str, frames: [Frame]) -> bool needs { std.Unsa
         let _ = wayland.C.copy_in(t.data() + offset.to_u64(), f.pixels, len)
 
         let i = Image { at: c.at + images + count.to_u64() * IMAGE_SIZE }
-        wayland.store(i.at, 0, [f.width, f.height, f.hotspot_x, f.hotspot_y, f.delay])
+        wayland.store(i.at, 0, f.width)
+        wayland.store(i.at, 4, f.height)
+        wayland.store(i.at, 8, f.hotspot_x)
+        wayland.store(i.at, 12, f.hotspot_y)
+        wayland.store(i.at, 16, f.delay)
         wayland.store(i.at, 24, t.at)
         wayland.store(i.at, 40, offset)
         wayland.store(c.at + CURSOR_SIZE, count.to_u64() * 8, i.at)

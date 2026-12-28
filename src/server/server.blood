@@ -62,6 +62,7 @@ priv const DISPLAY_SIZE: u64 = 384
 @inline(always) priv fn Display.set_leaving(d: Display, c: Client) needs { std.Unsafe } { wayland.store(d.at, 344, c.at) }
 /// The global that a client just bound, and the resource for it.
 @inline(always) priv fn Display.bound(d: Display) -> (Global, Resource) needs { std.Unsafe } { (Global { at: wayland.load(d.at, 352) }, Resource { at: wayland.load(d.at, 360) }) }
+@inline(always)
 priv fn Display.set_bound(d: Display, g: Global, r: Resource) needs { std.Unsafe } {
     wayland.store(d.at, 352, g.at)
     wayland.store(d.at, 360, r.at)
@@ -95,7 +96,9 @@ priv const CLIENT_SIZE: u64 = 584
 @inline(always) priv fn Client.destroy_late_signal(c: Client) -> PrivSignal { PrivSignal { at: c.at + 192 } }
 /// The process that opened the connection. A client that got its socket from another process, such
 /// as a launcher, has that one's.
-@inline(always) pub fn Client.credentials(c: Client) -> wayland.Ucred needs { std.Unsafe } { wayland.load(c.at, 224) }
+@inline(always) pub fn Client.credentials(c: Client) -> wayland.Ucred needs { std.Unsafe } {
+    wayland.Ucred { pid: wayland.load(c.at, 224), uid: wayland.load(c.at, 228), gid: wayland.load(c.at, 232) }
+}
 /// Tells which of two clients connected first.
 @inline(always) priv fn Client.number(c: Client) -> u32 needs { std.Unsafe } { wayland.load(c.at, 36) }
 /// Whether the client gets no more events and will be disconnected after the current request.
@@ -107,8 +110,11 @@ priv const CLIENT_SIZE: u64 = 584
 
 /// Puts the arguments of an event into the client's own scratch space and returns their address. A
 /// number takes the low half of its slot.
+@inline(always)
 priv fn event_args(c: Client, a: u64, b: u64 = 0, d: u64 = 0) -> u64 needs { std.Unsafe } {
-    wayland.store(c.at, 256, [a, b, d])
+    wayland.store(c.at, 256, a)
+    wayland.store(c.at, 264, b)
+    wayland.store(c.at, 272, d)
     c.at + 256
 }
 /// Room for the text of an error.
@@ -198,6 +204,7 @@ priv const LOGGER_SIZE: u64 = 32
 
 /// Calls the `wl_protocol_logger_func_t` at `func` with `data` for every message to or from any
 /// client. A null logger means memory ran out.
+@inline(never)
 pub fn Display.add_protocol_logger(d: Display, func: u64, data: u64) -> ProtocolLogger needs { std.Unsafe, wayland.C } {
     let l = ProtocolLogger { at: wayland.zalloc(LOGGER_SIZE) }
     if l.is_null() { return l }
@@ -208,6 +215,7 @@ pub fn Display.add_protocol_logger(d: Display, func: u64, data: u64) -> Protocol
 }
 
 /// Stops the logger and frees it. This works after its display is gone too.
+@inline(never)
 pub fn ProtocolLogger.destroy(l: ProtocolLogger) needs { std.Unsafe, wayland.C } {
     l.link().remove()
     wayland.C.free(l.at)
@@ -333,10 +341,12 @@ priv fn Resource.send_closure(r: Resource, opcode: u32, message: wayland.Message
 
 /// Sends event `opcode`. `args` is the address of an array of [[wayland.Argument]] slots. The event
 /// leaves with the next flush. A client that an event cannot be sent to gets disconnected.
+@inline(always)
 pub fn Resource.post_event(r: Resource, opcode: u32, args: u64) needs { wayland.Native } { r.send(opcode, args, true) }
 
 /// Like [[Resource.post_event]], but the event does not make the client worth flushing: it waits
 /// for one that does.
+@inline(always)
 pub fn Resource.queue_event(r: Resource, opcode: u32, args: u64) needs { wayland.Native } { r.send(opcode, args, false) }
 
 /// Sends the client a fatal error about this object, with the C string at `message`, and
@@ -427,6 +437,7 @@ priv fn Client.drop(c: Client, reason: std.ffi.CStr) needs { wayland.Native } {
 }
 
 /// Disconnects the client. A program that uses [[Display.next_event]] gets to know first.
+@inline(never)
 priv fn Client.leave(c: Client) needs { wayland.Native } {
     if !c.display().has_events() { return c.destroy() }
     // An error explains to the client why.
@@ -659,7 +670,9 @@ priv fn Client.open(c: Client, fd: i32) -> bool needs { wayland.Native } {
         source.remove()
         return false
     }
-    wayland.store(c.at, 224, credentials)
+    wayland.store(c.at, 224, credentials.pid)
+    wayland.store(c.at, 228, credentials.uid)
+    wayland.store(c.at, 232, credentials.gid)
     let connection = wayland.Connection.create(fd, c.display().max_buffer_size())
     if connection.at == 0 {
         source.remove()
@@ -720,6 +733,7 @@ pub fn Client.set_max_buffer_size(c: Client, size: u64) needs { std.Unsafe, wayl
 priv const MIN_BUFFER_SIZE: u64 = 4096
 
 /// Sets the buffer limit of future clients. See [[Client.set_max_buffer_size]].
+@inline(never)
 pub fn Display.set_default_max_buffer_size(d: Display, size: u64) needs { std.Unsafe } {
     wayland.store(d.at, 224, std.num.max(size, MIN_BUFFER_SIZE))
 }
@@ -899,6 +913,7 @@ priv const OFFER_SIZE: u64 = 48
 @inline(always) priv fn offers_to(registry: Resource) -> wayland.List needs { std.Unsafe } { wayland.List { at: registry.user_data() } }
 
 /// Tells a registry about the global.
+@inline(never)
 priv fn Global.publish(g: Global, registry: Resource) needs { wayland.Native } {
     let o = Offer { at: wayland.zalloc(OFFER_SIZE) }
     if o.at == 0 { return registry.post_no_memory() }
@@ -910,6 +925,7 @@ priv fn Global.publish(g: Global, registry: Resource) needs { wayland.Native } {
 }
 
 /// Tells every registry that the global is going away.
+@inline(never)
 priv fn Global.unpublish(g: Global) needs { wayland.Native } {
     let link = g.offers().next()
     while link != g.offers() {
@@ -920,6 +936,7 @@ priv fn Global.unpublish(g: Global) needs { wayland.Native } {
     wayland.store(g.at, 80, true)
 }
 
+@inline(never)
 priv fn Offer.destroy(o: Offer) needs { std.Unsafe, wayland.C } {
     o.global_link().remove()
     o.registry_link().remove()
@@ -927,6 +944,7 @@ priv fn Offer.destroy(o: Offer) needs { std.Unsafe, wayland.C } {
 }
 
 /// Ends the offer: its registry is gone or knows that the global is.
+@inline(never)
 priv fn Offer.finish(o: Offer) needs { wayland.Native } {
     let g = o.global()
     o.destroy()
@@ -934,6 +952,7 @@ priv fn Offer.finish(o: Offer) needs { wayland.Native } {
 }
 
 /// Calls the withdrawn listener once no registry offers the global any more.
+@inline(never)
 priv fn Global.report_withdrawn(g: Global) needs { wayland.Native } {
     if g.withdrawn() != 0 && g.offers().is_empty() { wayland.Call.release(g.withdrawn(), g.at) }
 }
@@ -946,6 +965,7 @@ priv fn Global.is_visible(g: Global, c: Client) -> bool needs { std.Unsafe, wayl
 
 /// Hides globals from clients: a client sees a global only if the `wl_display_global_filter_func_t`
 /// at `filter` says so. It must always give the same answer. 0 removes the filter.
+@inline(never)
 pub fn Display.set_global_filter(d: Display, filter: u64, data: u64) needs { std.Unsafe } {
     wayland.store(d.at, 192, filter)
     wayland.store(d.at, 200, data)
@@ -993,6 +1013,7 @@ pub fn Global.create(d: Display, interface: wayland.Interface, version: i32, dat
 
 /// Tells clients that the global is going away. Requests to bind it still work until it is
 /// destroyed, which should wait until clients had time to notice.
+@inline(never)
 pub fn Global.remove(g: Global) needs { wayland.Native } {
     if g.is_unpublished() {
         wayland.die(c"wl_global_remove: called twice on the same global '%s#%u'", g.interface().name(), g.number().to_u64())
@@ -1006,6 +1027,7 @@ pub fn Global.remove(g: Global) needs { wayland.Native } {
 @inline(always) pub fn Global.set_withdrawn_listener(g: Global, func: u64) needs { std.Unsafe } { wayland.store(g.at, 56, func) }
 
 /// Destroys the global, removing it first if that did not happen yet.
+@inline(never)
 pub fn Global.destroy(g: Global) needs { wayland.Native } {
     if !g.is_unpublished() { g.unpublish() }
     g.link().remove()
@@ -1103,6 +1125,7 @@ pub fn on_registry_destroyed(registry: Resource) {
 
 /// What a compositor does for `wl_fixes.ack_global_remove`: the client confirms that it knows the
 /// global `name` is gone from `registry`.
+@inline(never)
 pub fn ack_global_remove(fixes: Resource, registry: Resource, name: u32) needs { wayland.Native } {
     let offers = offers_to(registry)
     let link = offers.next()
@@ -1216,6 +1239,7 @@ pub fn Display.terminate(d: Display) needs { std.Unsafe, wayland.C } {
 }
 
 /// Serves clients until [[Display.terminate]] is called.
+@inline(never)
 pub fn Display.run(d: Display) needs { wayland.Native } {
     d.set_running(true)
     while d.is_running() {
@@ -1461,6 +1485,7 @@ priv fn Arrived.report(a: Arrived, mut request: Request) -> Report needs { wayla
 }
 
 /// Disconnects every client. Do this before [[Display.destroy]].
+@inline(never)
 pub fn Display.destroy_clients(d: Display) needs { wayland.Native } {
     // Destroy listeners can add clients and destroy others, so take one at a time off a list of its own.
     d.doomed().insert_list(d.client_list())
@@ -1480,6 +1505,7 @@ pub fn Display.destroy_clients(d: Display) needs { wayland.Native } {
 
 /// Offers another format for shared memory, besides ARGB8888 and XRGB8888. Returns the address where
 /// it is kept, or 0 when memory ran out.
+@inline(never)
 pub fn Display.add_shm_format(d: Display, format: u32) -> u64 needs { std.Unsafe, wayland.C } {
     let at = d.additional_shm_formats().add(4)
     if at != 0 { wayland.store(at, 0, format) }
@@ -1513,6 +1539,7 @@ priv const MAX_LOCK_PATH: u64 = 113
 priv const AUTO_NAME_SIZE: u64 = 24
 
 /// A socket that is not open yet. A null one means memory ran out.
+@inline(never)
 priv fn Socket.create() -> Socket needs { std.Unsafe, wayland.C } {
     let s = Socket { at: wayland.zalloc(SOCKET_SIZE) }
     if s.at == 0 { return s }
@@ -1523,6 +1550,7 @@ priv fn Socket.create() -> Socket needs { std.Unsafe, wayland.C } {
 }
 
 /// Closes the socket and removes its files.
+@inline(never)
 priv fn Socket.destroy(s: Socket) needs { std.Unsafe, wayland.C } {
     if !s.source().is_null() { s.source().remove() }
     if wayland.C.strlen(s.path()) > 0 { let _ = wayland.C.unlink(s.path()) }
@@ -1569,6 +1597,7 @@ priv const LOCK_NOW: i32 = 6
 
 /// Takes the path for this process and removes a socket that a dead one left there. A failed one
 /// forgets the paths, so that destroying the socket removes no other compositor's files.
+@inline(never)
 priv fn Socket.take_path(s: Socket) -> bool needs { std.Unsafe, wayland.C } {
     let _ = wayland.format(s.lock_path(), MAX_LOCK_PATH, c"%s.lock", s.path())
     let taken = s.lock_file()
@@ -1604,6 +1633,7 @@ priv fn Socket.lock_file(s: Socket) -> bool needs { std.Unsafe, wayland.C } {
 }
 
 /// Starts to listen. False sets `errno`.
+@inline(never)
 priv fn Socket.listen(s: Socket, d: Display) -> bool needs { std.Unsafe, wayland.C } {
     s.set_fd(wayland.socket_cloexec(wayland.AF_UNIX, wayland.SOCK_STREAM, 0))
     if s.fd() < 0 { return false }
@@ -1619,6 +1649,7 @@ priv fn Socket.listen(s: Socket, d: Display) -> bool needs { std.Unsafe, wayland
 }
 
 /// Makes a client of every connection to `fd`. False sets `errno`.
+@inline(never)
 priv fn Socket.accept_on(s: Socket, fd: i32, d: Display) -> bool needs { std.Unsafe, wayland.C } {
     let source = d.event_loop().add_fd(fd, EVENT_READABLE, wayland.C.server_on_connection_at().raw(), d.at)
     if source.is_null() { return false }
@@ -1672,6 +1703,7 @@ pub fn Display.add_socket_auto(d: Display) -> u64 needs { std.Unsafe, wayland.C 
 
 /// Listens on the socket `name`, a C string. A relative one is in `XDG_RUNTIME_DIR`. 0 stands for
 /// `WAYLAND_DISPLAY`, and then for `wayland-0`. False sets `errno`.
+@inline(never)
 pub fn Display.add_socket(d: Display, name: u64 = 0) -> bool needs { std.Unsafe, wayland.C } {
     let s = Socket.create()
     if s.at == 0 { return false }
@@ -1686,6 +1718,7 @@ pub fn Display.add_socket(d: Display, name: u64 = 0) -> bool needs { std.Unsafe,
 }
 
 /// Listens on `fd`, a socket that is bound and listening already. The display then owns it.
+@inline(never)
 pub fn Display.add_socket_fd(d: Display, fd: i32) -> bool needs { std.Unsafe, wayland.C } {
     let stat = std.sys.zero_stat()
     if fd < 0 || wayland.C.fstat(fd, mut stat) < 0 || std.sys.stat_mode(stat) & 0o170000 != 0o140000 { return false }
@@ -1701,6 +1734,7 @@ pub fn Display.add_socket_fd(d: Display, fd: i32) -> bool needs { std.Unsafe, wa
 }
 
 /// Closes the display's socket `fd`. False means there is no such socket.
+@inline(never)
 pub fn Display.remove_socket_fd(d: Display, fd: i32) -> bool needs { std.Unsafe, wayland.C } {
     let link = d.sockets().next()
     while link != d.sockets() {
@@ -1735,6 +1769,7 @@ pub fn Client.add_resource(c: Client, r: Resource) -> u32 needs { wayland.Native
 
 /// Deprecated: use [[Resource.create]] and [[Resource.set_implementation]]. A resource of an unknown
 /// version, with an id the client chose.
+@inline(never)
 pub fn Client.add_object(c: Client, interface: wayland.Interface, implementation: u64, id: u32, data: u64) -> Resource needs { wayland.Native } {
     let r = Resource.create(c, interface, -1, id)
     if r.is_null() { c.post_no_memory() } else { r.set_implementation(implementation, data, 0) }
@@ -1747,11 +1782,13 @@ pub fn Client.new_object(c: Client, interface: wayland.Interface, implementation
 }
 
 /// Deprecated: use [[Global.create]]. This always announces the highest version.
+@inline(never)
 pub fn Display.add_global(d: Display, interface: wayland.Interface, data: u64, bind: u64) -> Global needs { wayland.Native } {
     Global.create(d, interface, interface.version(), data, bind)
 }
 
 /// Deprecated: use [[Global.destroy]].
+@inline(never)
 pub fn Display.remove_global(d: Display, g: Global) needs { wayland.Native } { g.destroy() }
 
 // What C calls. A callback that is marked as safe for signals has no frame for traps of its own, which

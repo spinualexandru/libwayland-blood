@@ -41,6 +41,14 @@ priv enum SourceKind {
     Signal
     Idle
 }
+impl wayland.Stored for SourceKind {
+    @inline(always) fn from_word(word: u64) -> Self {
+        match word { 0 => .Fd, 1 => .Timers, 2 => .Timer, 3 => .Signal, _ => .Idle }
+    }
+    @inline(always) fn to_word(value: Self) -> u64 {
+        match value { .Fd => 0, .Timers => 1, .Timer => 2, .Signal => 3, .Idle => 4 }
+    }
+}
 
 /// Bits of a descriptor source's mask.
 pub const EVENT_READABLE: u32 = 1
@@ -411,16 +419,16 @@ priv fn Timers.place(t: Timers, i: i32, timer: EventSource) needs { std.Unsafe }
 /// The next timer whose callback is due in the same dispatch.
 @inline(always) priv fn EventSource.next_due(s: EventSource) -> EventSource needs { std.Unsafe } { EventSource { at: wayland.load(s.at, 56) } }
 @inline(always) priv fn EventSource.set_next_due(s: EventSource, next: EventSource) needs { std.Unsafe } { wayland.store(s.at, 56, next.at) }
-@inline(always) priv fn EventSource.deadline(s: EventSource) -> wayland.Timespec needs { std.Unsafe } { wayland.load(s.at, 64) }
-@inline(always) priv fn EventSource.set_deadline(s: EventSource, t: wayland.Timespec) needs { std.Unsafe } { wayland.store(s.at, 64, t) }
+@inline(always) priv fn EventSource.deadline(s: EventSource) -> wayland.Timespec needs { std.Unsafe } { wayland.Timespec.load(s.at + 64) }
+@inline(always) priv fn EventSource.set_deadline(s: EventSource, t: wayland.Timespec) needs { std.Unsafe } { t.store(s.at + 64) }
 /// The timer's place in the heap, or -1 while it is not armed.
 @inline(always) priv fn EventSource.heap_index(s: EventSource) -> i32 needs { std.Unsafe } { wayland.load(s.at, 80) }
 @inline(always) priv fn EventSource.set_heap_index(s: EventSource, i: i32) needs { std.Unsafe } { wayland.store(s.at, 80, i) }
 
 /// The time the timer descriptor is set to, or zero when it is not set. It is behind the fields that
 /// upstream's loop has too.
-@inline(always) priv fn Timers.set_for(t: Timers) -> wayland.Timespec needs { std.Unsafe } { wayland.load(t.at, 88) }
-@inline(always) priv fn Timers.set_set_for(t: Timers, at: wayland.Timespec) needs { std.Unsafe } { wayland.store(t.at, 88, at) }
+@inline(always) priv fn Timers.set_for(t: Timers) -> wayland.Timespec needs { std.Unsafe } { wayland.Timespec.load(t.at + 88) }
+@inline(always) priv fn Timers.set_set_for(t: Timers, at: wayland.Timespec) needs { std.Unsafe } { at.store(t.at + 88) }
 
 priv const TFD_TIMER_ABSTIME: i32 = 1
 

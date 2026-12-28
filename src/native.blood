@@ -150,15 +150,82 @@ pub bundle Native = { std.Unsafe, C, Call }
 @repr(C)
 pub struct Word { pub value: u64 }
 
+/// A type of at most eight bytes that [[load]] and [[store]] can move to and from C memory, by way of a
+/// number.
+pub trait Stored {
+    fn from_word(word: u64) -> Self
+    fn to_word(value: Self) -> u64
+}
+impl Stored for bool {
+    @inline(always) fn from_word(word: u64) -> Self { word != 0 }
+    @inline(always) fn to_word(value: Self) -> u64 { if value { 1 } else { 0 } }
+}
+impl Stored for u8 {
+    @inline(always) fn from_word(word: u64) -> Self { word.to_u8() }
+    @inline(always) fn to_word(value: Self) -> u64 { value.to_u64() }
+}
+impl Stored for u16 {
+    @inline(always) fn from_word(word: u64) -> Self { word.to_u16() }
+    @inline(always) fn to_word(value: Self) -> u64 { value.to_u64() }
+}
+impl Stored for u32 {
+    @inline(always) fn from_word(word: u64) -> Self { word.to_u32() }
+    @inline(always) fn to_word(value: Self) -> u64 { value.to_u64() }
+}
+impl Stored for i32 {
+    @inline(always) fn from_word(word: u64) -> Self { word.to_i32() }
+    @inline(always) fn to_word(value: Self) -> u64 { value.to_u64() }
+}
+impl Stored for u64 {
+    @inline(always) fn from_word(word: u64) -> Self { word }
+    @inline(always) fn to_word(value: Self) -> u64 { value }
+}
+impl Stored for i64 {
+    @inline(always) fn from_word(word: u64) -> Self { word.to_i64() }
+    @inline(always) fn to_word(value: Self) -> u64 { value.to_u64() }
+}
+
 /// Reads the `T` that is `offset` bytes into the C object at `base`. A null `base` traps.
+///
+/// Every type goes through the unsigned integer of its size, for the sake of speed. Without link-time
+/// optimization, the compiler copies at most 40 small functions from elsewhere into each unit to inline
+/// them, unless they are marked. `MutPtr` takes up to three of those places for each type it is used with,
+/// and a small function of our own comes before the null check that `MutPtr` makes on every access. So
+/// there are few types here, and small functions of ours that are not worth inlining say so.
 @inline(always)
-pub fn load<T: std.Copy>(base: u64, offset: u64) -> T needs { std.Unsafe } requires base != 0 {
+pub fn load<T: Stored>(base: u64, offset: u64) -> T needs { std.Unsafe } requires base != 0 {
+    let at = base + offset
+    let word = match std.mem.size_of<T>() {
+        1 => std.ffi.MutPtr.from_raw<u8>(at).read().to_u64()
+        2 => std.ffi.MutPtr.from_raw<u16>(at).read().to_u64()
+        4 => std.ffi.MutPtr.from_raw<u32>(at).read().to_u64()
+        _ => std.ffi.MutPtr.from_raw<u64>(at).read()
+    }
+    Stored.from_word<T>(word)
+}
+
+/// Writes `value` `offset` bytes into the C object at `base`, as [[load]] reads it. A null `base` traps.
+@inline(always)
+pub fn store<T: Stored>(base: u64, offset: u64, value: T) needs { std.Unsafe } requires base != 0 {
+    let at = base + offset
+    let word = Stored.to_word<T>(value)
+    match std.mem.size_of<T>() {
+        1 => std.ffi.MutPtr.from_raw<u8>(at).write(word.to_u8())
+        2 => std.ffi.MutPtr.from_raw<u16>(at).write(word.to_u16())
+        4 => std.ffi.MutPtr.from_raw<u32>(at).write(word.to_u32())
+        _ => std.ffi.MutPtr.from_raw<u64>(at).write(word)
+    }
+}
+
+/// [[load]] for a struct or an array, which is read as a whole.
+@inline(always)
+pub fn load_whole<T: std.Copy>(base: u64, offset: u64) -> T needs { std.Unsafe } requires base != 0 {
     std.ffi.MutPtr.from_raw<T>(base + offset).read()
 }
 
-/// Writes `value` `offset` bytes into the C object at `base`. A null `base` traps.
+/// [[store]] for a struct or an array, which is written as a whole.
 @inline(always)
-pub fn store<T: std.Copy>(base: u64, offset: u64, move value: T) needs { std.Unsafe } requires base != 0 {
+pub fn store_whole<T: std.Copy>(base: u64, offset: u64, move value: T) needs { std.Unsafe } requires base != 0 {
     std.ffi.MutPtr.from_raw<T>(base + offset).write(move value)
 }
 

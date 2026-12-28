@@ -117,12 +117,14 @@ pub struct Ucred {
 pub struct SockLen { pub len: u32 }
 
 /// Marks `fd` close-on-exec. False sets `errno`.
+@inline(never)
 pub fn set_cloexec(fd: i32) -> bool needs { C } {
     let flags = C.hook_fcntl(fd, F_GETFD, 0)
     flags != -1 && C.hook_fcntl(fd, F_SETFD, flags | FD_CLOEXEC) != -1
 }
 
 /// Marks `fd` close-on-exec and returns it. On failure it closes `fd` and returns -1.
+@inline(never)
 priv fn set_cloexec_or_close(fd: i32) -> i32 needs { C } {
     if fd == -1 { return -1 }
     if set_cloexec(fd) { return fd }
@@ -131,6 +133,7 @@ priv fn set_cloexec_or_close(fd: i32) -> i32 needs { C } {
 }
 
 /// `socket`, close-on-exec. -1 sets `errno`.
+@inline(never)
 pub fn socket_cloexec(domain: i32, kind: i32, protocol: i32) -> i32 needs { std.Unsafe, C } {
     let fd = C.hook_socket(domain, kind | SOCK_CLOEXEC, protocol)
     if fd >= 0 { return fd }
@@ -159,6 +162,7 @@ pub fn socketpair_cloexec(domain: i32, kind: i32, protocol: i32, pair: u64) -> i
 }
 
 /// The process at the other end of the connected Unix socket `fd`. `.None` sets `errno`.
+@inline(never)
 pub fn socket_peercred(fd: i32) -> Option<Ucred> needs { C } {
     let cred = Ucred { pid: 0, uid: 0, gid: 0 }
     let len = SockLen { len: 12 }
@@ -167,6 +171,7 @@ pub fn socket_peercred(fd: i32) -> Option<Ucred> needs { C } {
 }
 
 /// Duplicates `fd` to the lowest free number from `min` up, close-on-exec. -1 sets `errno`.
+@inline(never)
 pub fn dupfd_cloexec(fd: i32, min: i32) -> i32 needs { std.Unsafe, C } {
     let copy = C.hook_fcntl(fd, F_DUPFD_CLOEXEC, min)
     if copy >= 0 { return copy }
@@ -200,6 +205,7 @@ priv fn recvmsg_then_cloexec(fd: i32, msg: MsgHdr, flags: i32) -> i64 needs { st
 }
 
 /// A new epoll instance, close-on-exec. -1 sets `errno`.
+@inline(never)
 pub fn epoll_create_cloexec() -> i32 needs { std.Unsafe, C } {
     let fd = C.hook_epoll_create1(EPOLL_CLOEXEC)
     if fd >= 0 { return fd }
@@ -209,6 +215,7 @@ pub fn epoll_create_cloexec() -> i32 needs { std.Unsafe, C } {
 
 /// `accept`, close-on-exec, with the peer's address stored at `addr` unless that is 0.
 /// -1 sets `errno`.
+@inline(never)
 pub fn accept_cloexec(fd: i32, addr: u64, len: u64) -> i32 needs { std.Unsafe, C } {
     let peer = C.accept4(fd, addr, len, SOCK_CLOEXEC)
     if peer >= 0 { return peer }

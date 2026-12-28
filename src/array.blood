@@ -19,6 +19,7 @@ priv const ARRAY_POISON: u64 = 4
 @inline(always) pub fn Array.set_data(a: Array, data: u64) needs { std.Unsafe } { store(a.at, 16, data) }
 
 /// Makes `a` empty without any storage.
+@inline(always)
 pub fn Array.init(a: Array) needs { std.Unsafe } {
     a.set_size(0)
     a.set_alloc(0)
@@ -26,6 +27,7 @@ pub fn Array.init(a: Array) needs { std.Unsafe } {
 }
 
 /// Frees the storage. Initialize `a` again before using it.
+@inline(always)
 pub fn Array.release(a: Array) needs { std.Unsafe, C } {
     C.free(a.data())
     a.set_data(ARRAY_POISON)

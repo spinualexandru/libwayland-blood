@@ -10,6 +10,17 @@ pub struct Timespec {
     pub nsec: i64
 }
 
+/// Reads the `struct timespec` at `at` in C memory.
+@inline(always)
+pub fn Timespec.load(at: u64) -> Timespec needs { std.Unsafe } { Timespec { sec: load(at, 0), nsec: load(at, 8) } }
+
+/// Writes it to `at` in C memory.
+@inline(always)
+pub fn Timespec.store(t: Timespec, at: u64) needs { std.Unsafe } {
+    store(at, 0, t.sec)
+    store(at, 8, t.nsec)
+}
+
 pub const CLOCK_REALTIME: i32 = 0
 pub const CLOCK_MONOTONIC: i32 = 1
 

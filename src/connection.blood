@@ -30,6 +30,7 @@ priv const EOVERFLOW: i32 = 75
 
 /// Buffers for the socket `fd`, each limited to `max_buffer_size` bytes unless that is 0. A null
 /// connection means memory ran out.
+@inline(never)
 pub fn Connection.create(fd: i32, max_buffer_size: u64) -> Connection needs { std.Unsafe, C } {
     let c = Connection { at: zalloc(CONNECTION_SIZE) }
     if c.at == 0 { return c }
@@ -39,6 +40,7 @@ pub fn Connection.create(fd: i32, max_buffer_size: u64) -> Connection needs { st
 }
 
 /// Limits every buffer to `size` bytes, rounded up to a power of two. 0 removes the limit.
+@inline(never)
 pub fn Connection.set_max_buffer_size(c: Connection, size: u64) needs { std.Unsafe, C } {
     let bits = size_bits_for(size)
     c.fds_in().limit(bits)
@@ -53,6 +55,7 @@ priv fn Ring.limit(r: Ring, bits: u32) needs { std.Unsafe, C } {
 }
 
 /// Frees the buffers, closes the descriptors still in them and returns the socket, which stays open.
+@inline(never)
 pub fn Connection.destroy(c: Connection) -> i32 needs { std.Unsafe, C } {
     let fd = c.fd()
     c.fds_out().close_fds(0)

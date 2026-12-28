@@ -33,6 +33,10 @@ pub fn Value.address(v: Value) -> u64 requires v is .Object | .NewId { match v {
 @derive(Copy, Eq)
 @repr(transparent)
 pub struct InterfaceId { pub number: u64 }
+impl Stored for InterfaceId {
+    @inline(always) fn from_word(word: u64) -> Self { InterfaceId { number: word } }
+    @inline(always) fn to_word(value: Self) -> u64 { value.number }
+}
 
 /// The start and the factor of the hash FNV-1a.
 priv const HASH_START: u64 = 0xcbf2_9ce4_8422_2325

@@ -464,8 +464,7 @@ pub fn Connection.unpack(c: Connection, objects: ObjectMap, message: Message, at
 @inline(always)
 pub fn call_words(f: u64, data: u64, target: u64, args: u64, count: u64) needs { std.Unsafe, Call } {
     if count <= 4 {
-        let words: [u64; 4] = load(args, 0)
-        Call.args4(f, data, target, words[0], words[1], words[2], words[3])
+        Call.args4(f, data, target, load(args, 0), load(args, 8), load(args, 16), load(args, 24))
     } else {
         call_many(f, data, target, args, count)
     }
@@ -473,5 +472,5 @@ pub fn call_words(f: u64, data: u64, target: u64, args: u64, count: u64) needs {
 
 @inline(never)
 priv fn call_many(f: u64, data: u64, target: u64, args: u64, count: u64) needs { std.Unsafe, Call } {
-    call_handler(f, data, target, load(args, 0), count)
+    call_handler(f, data, target, args, count)
 }
