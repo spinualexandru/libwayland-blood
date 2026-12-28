@@ -20,7 +20,7 @@ priv const EOVERFLOW: i32 = 75
 @inline(always) pub fn Connection.fds_in(c: Connection) -> Ring { Ring { at: c.at + 64 } }
 @inline(always) priv fn Connection.fds_out(c: Connection) -> Ring { Ring { at: c.at + 96 } }
 @inline(always) pub fn Connection.fd(c: Connection) -> i32 needs { std.Unsafe } { load(c.at, 128) }
-@inline(always) priv fn Connection.want_flush(c: Connection) -> bool needs { std.Unsafe } { load<i32>(c.at, 132) != 0 }
+@inline(always) pub fn Connection.want_flush(c: Connection) -> bool needs { std.Unsafe } { load<i32>(c.at, 132) != 0 }
 /// Whether there is something to send with the next flush.
 @inline(always) pub fn Connection.set_want_flush(c: Connection, on: bool) needs { std.Unsafe } { store<i32>(c.at, 132, if on { 1 } else { 0 }) }
 // Room for the arguments of `sendmsg` and `recvmsg`, which C reads through pointers.

@@ -8,7 +8,7 @@ namespace wayland.server
 @repr(transparent)
 pub struct Display { pub at: u64 }
 
-priv const DISPLAY_SIZE: u64 = 368
+priv const DISPLAY_SIZE: u64 = 392
 
 @inline(always) pub fn Display.is_null(d: Display) -> bool { d.at == 0 }
 /// The loop that serves the display. Programs can add their own sources to it.
@@ -26,6 +26,8 @@ priv const DISPLAY_SIZE: u64 = 368
 /// The list of connected clients, by [[Client.link]].
 @inline(always) pub fn Display.client_list(d: Display) -> wayland.List { wayland.List { at: d.at + 72 } }
 @inline(always) priv fn Display.loggers(d: Display) -> wayland.List { wayland.List { at: d.at + 88 } }
+/// The clients that have something to send, by [[Client.flush_link]], in the order they connected.
+@inline(always) priv fn Display.unflushed(d: Display) -> wayland.List { wayland.List { at: d.at + 368 } }
 @inline(always) priv fn Display.destroy_signal(d: Display) -> PrivSignal { PrivSignal { at: d.at + 104 } }
 @inline(always) priv fn Display.client_created_signal(d: Display) -> PrivSignal { PrivSignal { at: d.at + 136 } }
 /// The formats for shared memory that [[Display.add_shm_format]] added, an array of `u32`.
@@ -70,7 +72,7 @@ priv fn Display.set_bound(d: Display, g: Global, r: Resource) needs { std.Unsafe
 @repr(transparent)
 pub struct Client { pub at: u64 }
 
-priv const CLIENT_SIZE: u64 = 568
+priv const CLIENT_SIZE: u64 = 592
 
 @inline(always) pub fn Client.is_null(c: Client) -> bool { c.at == 0 }
 @inline(always) priv fn Client.connection(c: Client) -> wayland.Connection needs { std.Unsafe } { wayland.Connection { at: wayland.load(c.at, 0) } }
@@ -83,6 +85,11 @@ priv const CLIENT_SIZE: u64 = 568
 @inline(always) pub fn Client.link(c: Client) -> wayland.List { wayland.List { at: c.at + 32 } }
 @inline(always) pub fn Client.from_link(link: wayland.List) -> Client { Client { at: link.at - 32 } }
 @inline(always) priv fn Client.objects(c: Client) -> wayland.ObjectMap { wayland.ObjectMap { at: c.at + 48 } }
+/// The client's place in [[Display.unflushed]].
+@inline(always) priv fn Client.flush_link(c: Client) -> wayland.List { wayland.List { at: c.at + 568 } }
+@inline(always) priv fn Client.from_flush_link(link: wayland.List) -> Client { Client { at: link.at - 568 } }
+/// Tells which of two clients connected first.
+@inline(always) priv fn Client.number(c: Client) -> u32 needs { std.Unsafe } { wayland.load(c.at, 584) }
 @inline(always) priv fn Client.destroy_signal(c: Client) -> PrivSignal { PrivSignal { at: c.at + 104 } }
 @inline(always) priv fn Client.destroy_late_signal(c: Client) -> PrivSignal { PrivSignal { at: c.at + 136 } }
 /// The process that opened the connection. A client that got its socket from another process, such
@@ -245,7 +252,7 @@ priv fn Resource.send(r: Resource, opcode: u32, args: u64, flush: bool) needs { 
     let message = r.interface().event(opcode)
     if client.display().is_watched() { return r.send_watched(opcode, message, args, flush) }
     if client.connection().post(r.object(), opcode, message, args, client.at) {
-        if flush { client.connection().set_want_flush(true) }
+        if flush { client.ask_flush() }
     } else {
         r.send_closure(opcode, message, args, flush, false)
     }
@@ -269,7 +276,7 @@ priv fn Resource.send_watched(r: Resource, opcode: u32, message: wayland.Message
     }
     r.log(opcode, message, shape.count, kept, true)
     if client.connection().post(r.object(), opcode, message, kept, client.at) {
-        if flush { client.connection().set_want_flush(true) }
+        if flush { client.ask_flush() }
     } else {
         r.send_closure(opcode, message, kept, flush, true)
     }
@@ -288,6 +295,17 @@ priv fn Resource.may_send(r: Resource, shape: wayland.Shape, args: u64) -> bool 
     true
 }
 
+/// Has [[Display.flush_clients]] send what is in the client's buffer.
+@inline(always)
+priv fn Client.ask_flush(c: Client) needs { std.Unsafe } {
+    c.connection().set_want_flush(true)
+    if !c.flush_link().is_empty() { return }
+    let unflushed = c.display().unflushed()
+    let before = unflushed.prev()
+    while before != unflushed && Client.from_flush_link(before).number() > c.number() { before = before.prev() }
+    before.insert(c.flush_link())
+}
+
 /// Whether someone wants to see every message.
 @inline(always)
 priv fn Display.is_watched(d: Display) -> bool needs { std.Unsafe, wayland.C } { tracing() || !d.loggers().is_empty() }
@@ -303,6 +321,8 @@ priv fn Resource.send_closure(r: Resource, opcode: u32, message: wayland.Message
     if c.is_null() { return client.fail() }
     if !is_seen { r.trace(c, true) }
     let sent = if flush { c.send(client.connection()) } else { c.queue(client.connection()) }
+    // Making room for an event asks for a flush too, if the socket does not take it all.
+    if client.connection().want_flush() { client.ask_flush() }
     if !sent { client.fail() }
     c.destroy()
 }
@@ -365,7 +385,7 @@ pub fn Resource.send_words(r: Resource, opcode: u32, shape: wayland.Shape, args:
     let c = r.client()
     if c.has_failed() { return }
     if !c.display().is_watched() && c.connection().post_words(r.object(), opcode, shape, args, 0, c.at) {
-        c.connection().set_want_flush(true)
+        c.ask_flush()
     } else {
         r.send_words_slowly(opcode, args)
     }
@@ -606,6 +626,7 @@ pub fn Client.create(d: Display, fd: i32) -> Client needs { wayland.Native } {
     if c.is_null() { return c }
     wayland.store(c.at, 16, d.at)
     c.link().init()
+    c.flush_link().init()
     c.waiting_link().init()
     c.resource_created_signal().init()
     c.destroy_signal().init()
@@ -614,6 +635,9 @@ pub fn Client.create(d: Display, fd: i32) -> Client needs { wayland.Native } {
         wayland.C.free(c.at)
         return Client { at: 0 }
     }
+    let number = wayland.load<u32>(d.at, 384).wrapping_add(1)
+    wayland.store(d.at, 384, number)
+    wayland.store(c.at, 584, number)
     d.client_list().prev().insert(c.link())
     c.set_new(true)
     c.await_turn()
@@ -717,6 +741,8 @@ pub fn Client.destroy(c: Client) needs { wayland.Native } {
     }
     c.link().remove()
     c.link().init()
+    // This leaves no empty link, so the client does not get on the list again.
+    c.flush_link().remove()
     c.rest()
     if c.display().leaving() == c { c.display().set_leaving(Client { at: 0 }) }
 
@@ -1105,6 +1131,7 @@ pub fn Display.create() -> Display needs { wayland.Native } {
     d.client_list().init()
     d.registries().init()
     d.loggers().init()
+    d.unflushed().init()
     d.doomed().init()
     d.waiting().init()
     d.destroy_signal().init()
@@ -1195,18 +1222,22 @@ pub fn Display.run(d: Display) needs { wayland.Native } {
 
 /// Sends the events in every client's buffer. A client whose socket is full gets the rest later.
 /// Call this before the event loop waits, unless [[Display.run]] does it.
+///
+/// Upstream asks all clients, and most of the time nearly all of them have nothing to send.
 pub fn Display.flush_clients(d: Display) needs { wayland.Native } {
-    let link = d.client_list().next()
-    while link != d.client_list() {
-        let c = Client.from_link(link)
+    let link = d.unflushed().next()
+    while link != d.unflushed() {
+        let c = Client.from_flush_link(link)
         link = link.next()
-        if c.is_gone() || c.connection().flush() >= 0 { continue }
-        if wayland.errno() == wayland.EAGAIN {
+        if c.is_gone() || c.connection().flush() >= 0 {
+            c.flush_link().remove()
+            c.flush_link().init()
+        } else if wayland.errno() == wayland.EAGAIN {
             let _ = c.source().fd_update(EVENT_WRITABLE | EVENT_READABLE)
         } else {
             c.leave()
             // A destroy listener may have destroyed the next client too. Flushing twice is harmless.
-            link = d.client_list().next()
+            link = d.unflushed().next()
         }
     }
 }

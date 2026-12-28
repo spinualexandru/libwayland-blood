@@ -163,12 +163,90 @@ requests_survive_a_slow_server(void)
 	CHECK(wl_display_get_error(display) == 0);
 }
 
+/* The other end of a connection, whose events all have one number. */
+struct reader {
+	int fd;
+	/* The part of an event that is there already. */
+	uint32_t words[3];
+	size_t size;
+	/* The numbers go up by one. */
+	int next;
+};
+
+/* Reads everything that waits in the socket. */
+static void
+read_numbers(struct reader *r)
+{
+	ssize_t got;
+
+	while ((got = recv(r->fd, (char *)r->words + r->size,
+			   sizeof r->words - r->size, MSG_DONTWAIT)) > 0) {
+		r->size += got;
+		if (r->size < sizeof r->words)
+			continue;
+		CHECK(r->words[1] == (sizeof r->words << 16 | WL_OUTPUT_SCALE));
+		CHECK((int)r->words[2] == r->next++);
+		r->size = 0;
+	}
+}
+
+/* One client does not read what it gets, and later it is gone. The others do not
+ * notice. */
+static void
+events_reach_the_other_clients(void)
+{
+	enum { CLIENTS = 6, SLOW = 2 };
+	struct reader readers[CLIENTS] = { 0 };
+	struct wl_resource *outputs[CLIENTS];
+	int sent[CLIENTS] = { 0 };
+
+	wl_log_set_handler_server(log_handler);
+	server = wl_display_create();
+	wl_display_set_default_max_buffer_size(server, 1 << 20);
+	for (int i = 0; i < CLIENTS; i++) {
+		int pair[2];
+		CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+		take_odd_pieces(pair[0]);
+		readers[i].fd = pair[1];
+		outputs[i] = wl_resource_create(wl_client_create(server, pair[0]),
+						&wl_output_interface, 2, 0);
+		CHECK(outputs[i]);
+	}
+
+	for (int round = 0; round < 5; round++) {
+		if (round == 4)
+			close(readers[SLOW].fd);
+		for (int i = 0; i < COUNT; i++)
+			wl_output_send_scale(outputs[SLOW], sent[SLOW]++);
+		/* The last client gets nothing. */
+		for (int i = 0; i < CLIENTS - 1; i++)
+			if (i != SLOW)
+				wl_output_send_scale(outputs[i], sent[i]++);
+		wl_display_flush_clients(server);
+		for (int i = 0; i < CLIENTS; i++)
+			if (i != SLOW) {
+				read_numbers(&readers[i]);
+				CHECK(readers[i].next == sent[i]);
+			}
+		/* It reads for once, and gets the rest without another flush. */
+		for (int i = 0; round == 1 && i < 2000 && readers[SLOW].next < sent[SLOW]; i++) {
+			read_numbers(&readers[SLOW]);
+			wl_event_loop_dispatch(wl_display_get_event_loop(server), 0);
+		}
+		CHECK((readers[SLOW].next == sent[SLOW]) == (round == 1));
+	}
+	CHECK(wl_list_length(wl_display_get_client_list(server)) == CLIENTS - 1);
+	wl_display_destroy_clients(server);
+	wl_display_destroy(server);
+}
+
 int
 main(void)
 {
 	static const struct test tests[] = {
 		TEST(events_survive_a_slow_client),
 		TEST(requests_survive_a_slow_server),
+		TEST(events_reach_the_other_clients),
 	};
 
 	return run_tests(tests, sizeof tests / sizeof tests[0]);
