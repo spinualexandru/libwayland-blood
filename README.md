@@ -4,24 +4,11 @@ A Blood 0.0.25 port of [libwayland 1.26.90](https://gitlab.freedesktop.org/wayla
 
 - **C programs** run on it without being compiled again. `make` builds shared libraries with upstream's names, symbols and struct layouts. Weston, GTK 3, GTK 4 and upstream's own test programs work with them.
 - **Blood programs** use the `wayland` package. It has upstream's functions as methods, and `wayland-scanner` can write typed Blood code for any protocol.
+- **It is faster.** Most messages take a quarter to a half of upstream's time, and a cursor theme loads in a tenth or less. [Real programs gain less](#speed-and-size).
 
 All 195 public functions are ported. The [API index](api.tsv) has the Blood name and the source file of each.
 
-| Header | Public functions | In Blood | Variadic, in C | Inline in the header |
-| --- | ---: | ---: | ---: | ---: |
-| wayland-client-core.h | 53 | 49 | 4 | 0 |
-| wayland-server-core.h | 113 | 104 | 5 | 4 |
-| wayland-server.h | 5 | 5 | 0 | 0 |
-| wayland-cursor.h | 6 | 6 | 0 | 0 |
-| wayland-egl-core.h | 4 | 4 | 0 | 0 |
-| wayland-util.h | 14 | 10 | 0 | 4 |
-| **Total** | **195** | **178** | **9** | **8** |
-
-Blood cannot define variadic functions, so nine short C functions pack their arguments and call Blood. On x86-64, assembly takes the place of the six that send messages: it passes the arguments on as they are. The inline functions are part of upstream's headers. Blood programs get their own versions of all of these. C also holds the process-wide variables, the log functions and the code that runs after a failed check. Together this is 270 lines of C and 100 lines of assembly beside 9,900 lines of Blood. The libraries depend on the C library only. Upstream also needs libffi, and expat and libxml2 for its scanner.
-
-**Blood programs have to provide `std.Unsafe`.** Proxies, resources and buffers live in C memory, where C code can share them, so the compiler cannot find a use after `destroy`.
-
-The tested platform is x86-64 with glibc. Upstream's support for FreeBSD is not ported.
+The libraries depend on the C library only. Upstream also needs libffi, and expat and libxml2 for its scanner. The tested platform is x86-64 with glibc. Upstream's support for FreeBSD is not ported.
 
 ## Run the examples
 
@@ -132,6 +119,8 @@ priv fn run() -> u8 needs { wayland.Native, std.sys.Stdio } {
 
 `wayland.Native` stands for three services: `std.Unsafe`, the C library and calls through function pointers. `wayland.Call` only works inside of `std.Unsafe`, which is why there are two `provide` blocks. Programs that load cursors also provide `wayland.cursor.Requests.Live` in the inner one.
 
+**Blood programs have to provide `std.Unsafe`.** Proxies, resources and buffers live in C memory, where C code can share them, so the compiler cannot find a use after `destroy`.
+
 ### Names
 
 A function becomes a method of the type that its C name starts with. Constants lose the `WL_`.
@@ -191,7 +180,7 @@ The times are for both sides together, with client and server in one process on 
 
 - **Messages** go straight into and out of the buffer of the connection. Only sending a file descriptor still takes a closure on the heap, as every message does upstream.
 - **Real programs** gain less, because they do something else between two messages. The libraries then mostly wait for memory, and touch less of it than upstream: they need about 40% fewer cycles each time a program wakes up. In Weston, the server library needs a third fewer.
-- **Blood programs** gain as much. The scanner knows the arguments of every message, so the check of a signature happens at compile time. With the typed functions, a request with four numbers takes 132 ns from the call on one side to the value on the other, instead of 422 ns before.
+- **Blood programs** gain as much. The scanner knows the arguments of every message, so the check of a signature happens at compile time. With the typed functions, a request with four numbers takes 132 ns from the call on one side to the value on the other.
 - **Cursors** are read when a program first asks for them.
 
 The files are larger than upstream's, as each contains the parts of Blood's standard library that it uses. Stripped, the client library has 364 kB instead of 81, the server library 388 instead of 102, the cursor library 396 instead of 36, the EGL library 92 instead of 14, and the scanner 686 instead of 51.
@@ -200,45 +189,10 @@ The files are larger than upstream's, as each contains the parts of Blood's stan
 
 The port sends the same bytes, prints the same messages and has the same limits as upstream. [DIFFERENCES.md](DIFFERENCES.md) lists what is not the same, mostly in how the cursor library and the scanner deal with damaged input. It also lists the bugs of upstream that turned up on the way and that the port does not have.
 
-## Verify the port
+## Contributing
 
-The tests need an upstream checkout in `../libwayland`, or wherever `UPSTREAM` says, and a C++ compiler and pkg-config.
+[CONTRIBUTING.md](CONTRIBUTING.md) has the tests, the way to another version of Blood, and what is in which folder.
 
-```sh
-make -j4 test
-```
-
-| Command | What it checks |
-| --- | --- |
-| `make check` | `blood check`, `blood lint` and 74 tests in Blood. |
-| `make test-upstream` | Upstream's own tests: the 23 programs of its suite, its scanner test and its two EGL checks. |
-| `make test-port` | What upstream's suite leaves out: shared memory, cursors, EGL windows, `WAYLAND_DEBUG` output, full sockets, the cases that upstream gets wrong, and a session in which each memory allocation fails once. Also the examples, a program built against an installation, the API index, the generated code, and whether the compiler inlines the check for null. |
-| `make test` | All of these. |
-
-These comparisons with upstream's C were made by hand and are not part of `make test`:
-
-- The scanner gives the same output and exit status in 640 runs over 80 protocol files.
-- `WAYLAND_DEBUG` prints the same lines for a session that uses every kind of argument.
-- Weston 14 with 12 demo programs looks the same to the pixel, with the port on either side of the connection or on both. All 20 demo programs end the same way, and so do 8 programs of GTK 3 and GTK 4.
-- All built-in cursors and Adwaita at nine sizes are the same, and so are thousands of damaged cursor files, except for three.
-- Valgrind finds no invalid access in any of the C test programs, even while memory runs out.
-
-### Another version of Blood
-
-```sh
-make upgrade                   # to the latest release
-make upgrade VERSION=X.Y.Z     # or to this one
-```
-
-This runs [upgrade.sh](upgrade.sh). It installs that version, updates the packages and the pinned versions, applies Blood's own migrations, builds everything and runs all the tests. At the end it says if code had to change, or what fails and needs work by hand. It starts only without uncommitted changes, and commits nothing itself.
-
-## Source layout
-
-- [src](src) is the `wayland` package: the shared core, and [client](src/client), [server](src/server), [cursor](src/cursor) and [egl](src/egl) on top of it. The two `protocol.blood` files are generated.
-- [native](native) has the C part of that package: process-wide variables, the log functions and the protocol tables.
-- [cabi](cabi) has the C entry points, upstream's headers, and the version scripts that decide what each library exports. The cursor library is a [package of its own](cabi/cursor), so that it calls the client library instead of containing it.
-- [scanner](scanner) is `wayland-scanner`, written without `std.Unsafe`.
-- [protocol](protocol) has upstream's `wayland.xml` and `wayland.dtd`. After a change to these or to the scanner, `make protocol` writes the generated code again.
-- [examples](examples) and [tests](tests) are what the sections above describe.
+## License
 
 This is an altered version of libwayland by Kristian Høgsberg and many others. See the [license](LICENSE).
