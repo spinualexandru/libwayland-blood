@@ -2,6 +2,7 @@
 # upstream. Blood programs need none of this: they depend on the packages.
 #
 #   make            the libraries, the scanner and the headers, in build/
+#   make LTO=thin   the same with link-time optimization, which needs LLVM's ld.lld
 #   make install    puts those where C programs find them, under $(PREFIX)
 #   make examples   the example programs, in build/examples/
 #   make desktop    the compositor and the clients of the video, in build/desktop/
@@ -19,6 +20,9 @@ PREFIX ?= /usr/local
 LIBDIR ?= $(PREFIX)/lib
 # Where libwayland-cursor looks for themes last.
 ICONDIR ?= $(PREFIX)/share/icons
+
+# Link-time optimization of the libraries: off, thin or full.
+LTO ?= off
 
 B := build
 GEN := $B/gen
@@ -88,14 +92,14 @@ CORE_SOURCES := workspace.blood package.blood $(wildcard native/*.c native/*.h) 
 
 # One archive holds the C entry points of three libraries. The fourth calls the
 # client library instead of containing it.
-$B/libwayland.a: $(CORE_SOURCES) cabi/package.blood $(wildcard cabi/src/*.blood cabi/native/*varargs*) \
+$B/libwayland.a: $(CORE_SOURCES) $B/lto cabi/package.blood $(wildcard cabi/src/*.blood cabi/native/*varargs*) \
 		cabi/native/entries.c cabi/native/entries.h
 	@mkdir -p $(@D)
-	$(BLOOD_BUILD) wayland.cabi --emit staticlib -o $@
+	$(BLOOD_BUILD) wayland.cabi --emit staticlib --lto $(LTO) -o $@
 
-$B/libwayland-cursor.a: $(CORE_SOURCES) cabi/cursor/package.blood $(wildcard cabi/cursor/src/*.blood)
+$B/libwayland-cursor.a: $(CORE_SOURCES) $B/lto cabi/cursor/package.blood $(wildcard cabi/cursor/src/*.blood)
 	@mkdir -p $(@D)
-	$(BLOOD_BUILD) wayland.cabi.cursor --emit staticlib -o $@
+	$(BLOOD_BUILD) wayland.cabi.cursor --emit staticlib --lto $(LTO) -o $@
 
 $B/entries.o: cabi/native/entries.S cabi/native/entries.h
 	@mkdir -p $(@D)
@@ -112,10 +116,12 @@ $B/cursor-trap.o: TRAP_FLAGS := -DTRAPS_RETURN
 $B/icon-dir.o: cabi/cursor/native/icon-dir.c $B/icon-dir
 	$(CC) -O2 -g -fPIC -Wall -Wextra -DICONDIR='"$(ICONDIR)"' -c $< -o $@
 
-# Holds the setting, and only changes with it.
-$B/icon-dir: FORCE
+# Each holds a setting, and only changes with it.
+$B/icon-dir: SETTING = $(ICONDIR)
+$B/lto: SETTING = $(LTO)
+$B/icon-dir $B/lto: FORCE
 	@mkdir -p $(@D)
-	@echo '$(ICONDIR)' | cmp -s - $@ || echo '$(ICONDIR)' > $@
+	@echo '$(SETTING)' | cmp -s - $@ || echo '$(SETTING)' > $@
 
 .PHONY: FORCE
 FORCE:
