@@ -3,7 +3,7 @@
 
 P := $B/port-tests
 
-PORT_TESTS := shm-test cursor-test egl-test trap-test trace-test stream-test fixes-test memory-test
+PORT_TESTS := shm-test cursor-test egl-test trap-test trace-test logger-test stream-test fixes-test memory-test
 PORT_CHECKS := $(PORT_TESTS:%=run-%) run-examples check-install check-api check-protocol check-entries check-dtd
 
 .PHONY: test-port $(PORT_CHECKS)
@@ -16,6 +16,7 @@ $P/cursor-test: $(CLIENT) $(SERVER) $(CURSOR)
 $P/egl-test: $(EGL)
 $P/trap-test: $(CLIENT)
 $P/trace-test: $(CLIENT) $(SERVER)
+$P/logger-test: $(CLIENT) $(SERVER)
 $P/stream-test: $(CLIENT) $(SERVER)
 $P/fixes-test: $(CLIENT) $(SERVER)
 $P/memory-test: $(LIBRARIES)

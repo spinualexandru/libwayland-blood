@@ -209,14 +209,17 @@ priv fn tracing() -> bool needs { std.Unsafe, wayland.C } { wayland.C.debug_serv
 /// event from a request.
 priv fn Resource.trace(r: Resource, c: wayland.Closure, sent: bool) needs { wayland.Native } {
     if tracing() { c.print(r.object(), wayland.Trace { sent, discarded: false, ids_are_objects: false, queue_name: 0 }) }
+    r.log(c.opcode(), c.message(), c.count().to_u32(), c.arg(0).at, sent)
+}
 
+/// Shows a message to the protocol loggers. `args` is the address of its `count` arguments.
+priv fn Resource.log(r: Resource, opcode: u32, message: wayland.Message, count: u32, args: u64, sent: bool) needs { wayland.Native } {
     let loggers = r.client().display().loggers()
-    if loggers.is_empty() { return }
-    let message = LoggedMessage { resource: r, opcode: c.opcode().to_i32(), message: c.message(), count: c.count().to_i32(), args: c.arg(0).at }
+    let shown = LoggedMessage { resource: r, opcode: opcode.to_i32(), message, count: count.to_i32(), args }
     let link = loggers.next()
     while link != loggers {
         let l = ProtocolLogger { at: link.at }
-        wayland.Call.on_message(l.func(), l.data(), if sent { 1 } else { 0 }, mut message)
+        wayland.Call.on_message(l.func(), l.data(), if sent { 1 } else { 0 }, mut shown)
         link = link.next()
     }
 }
@@ -240,26 +243,65 @@ priv fn Resource.send(r: Resource, opcode: u32, args: u64, flush: bool) needs { 
     let client = r.client()
     if client.has_failed() { return }
     let message = r.interface().event(opcode)
-    if !client.display().is_watched() && client.connection().post(r.object(), opcode, message, args, client.at) {
+    if client.display().is_watched() { return r.send_watched(opcode, message, args, flush) }
+    if client.connection().post(r.object(), opcode, message, args, client.at) {
         if flush { client.connection().set_want_flush(true) }
-        return
+    } else {
+        r.send_closure(opcode, message, args, flush, false)
     }
-    r.send_closure(opcode, message, args, flush)
+}
+
+/// [[Resource.send]] when someone wants to see every message. Loggers see an event before it is in the
+/// client's buffer.
+@inline(never)
+priv fn Resource.send_watched(r: Resource, opcode: u32, message: wayland.Message, args: u64, flush: bool) needs { wayland.Native } {
+    let client = r.client()
+    let shape = message.shape()
+    // `WAYLAND_DEBUG` prints closures. New ids change on the way, and wrong arguments need an answer.
+    if tracing() || !shape.is_plain || shape.new_ids != 0 || !r.may_send(shape, args) { return r.send_closure(opcode, message, args, flush, false) }
+
+    // A logger may send events itself, and those can go through the client's own memory.
+    let is_ours = args >= client.at && args < client.at + CLIENT_SIZE
+    let kept = if is_ours { wayland.C.malloc(wayland.MAX_ARGS * wayland.ARGUMENT_SIZE) } else { args }
+    if is_ours {
+        if kept == 0 { return client.fail() }
+        let _ = wayland.C.memcpy(kept, args, shape.count.to_u64() * wayland.ARGUMENT_SIZE)
+    }
+    r.log(opcode, message, shape.count, kept, true)
+    if client.connection().post(r.object(), opcode, message, kept, client.at) {
+        if flush { client.connection().set_want_flush(true) }
+    } else {
+        r.send_closure(opcode, message, kept, flush, true)
+    }
+    if is_ours { wayland.C.free(kept) }
+}
+
+/// Whether the objects among an event's plain arguments are there and belong to this resource's client.
+priv fn Resource.may_send(r: Resource, shape: wayland.Shape, args: u64) -> bool needs { std.Unsafe } {
+    for i in 0..shape.count {
+        if shape.objects >> i & 1 == 0 { continue }
+        let other = Resource { at: wayland.load(args, i.to_u64() * wayland.ARGUMENT_SIZE) }
+        if other.is_null() {
+            if shape.nullable >> i & 1 == 0 { return false }
+        } else if other.client() != r.client() { return false }
+    }
+    true
 }
 
 /// Whether someone wants to see every message.
 @inline(always)
 priv fn Display.is_watched(d: Display) -> bool needs { std.Unsafe, wayland.C } { tracing() || !d.loggers().is_empty() }
 
-/// Writes an event to the client's buffer the long way.
+/// Writes an event to the client's buffer the long way. `is_seen` tells that whoever watches the
+/// display knows about it already.
 @inline(never)
-priv fn Resource.send_closure(r: Resource, opcode: u32, message: wayland.Message, args: u64, flush: bool) needs { wayland.Native } {
+priv fn Resource.send_closure(r: Resource, opcode: u32, message: wayland.Message, args: u64, flush: bool, is_seen: bool) needs { wayland.Native } {
     let client = r.client()
     let signature = message.decode_signature()
     if !r.owns_objects(message, signature, args) { return client.fail() }
     let c = wayland.Closure.marshal(r.object(), opcode, args, message, signature)
     if c.is_null() { return client.fail() }
-    r.trace(c, true)
+    if !is_seen { r.trace(c, true) }
     let sent = if flush { c.send(client.connection()) } else { c.queue(client.connection()) }
     if !sent { client.fail() }
     c.destroy()
@@ -334,7 +376,7 @@ pub fn Resource.send_words(r: Resource, opcode: u32, shape: wayland.Shape, args:
 priv fn Resource.send_words_slowly(r: Resource, opcode: u32, args: [u64]) needs { wayland.Native } {
     let slots = r.client().words()
     let _ = wayland.C.copy_words(slots, args, args.len() * wayland.ARGUMENT_SIZE)
-    r.send_closure(opcode, r.interface().event(opcode), slots, true)
+    r.send(opcode, slots, true)
 }
 
 /// Tells the client that the server has no memory for its request, and disconnects it.
@@ -439,17 +481,35 @@ priv fn Client.handle_plain_request(c: Client) -> bool needs { wayland.Native } 
     // Only messages that came after version 1 have a number in front.
     if wayland.load<u8>(message.signature(), 0) <= '9' && r.version() > 0 && r.version() < message.since() { return wayland.rarely(false) }
     let implementation = r.object().implementation()
-    if implementation == 0 || c.display().is_watched() { return wayland.rarely(false) }
+    if implementation == 0 { return wayland.rarely(false) }
     let handler: u64 = wayland.load(implementation, m.opcode.to_u64() * 8)
     if handler == 0 { return wayland.rarely(false) }
 
     let args = c.words()
     let shape = message.shape()
+    let is_watched = c.display().is_watched()
+    if is_watched && (tracing() || !shape.is_plain) { return wayland.rarely(false) }
     if !shape.is_plain { return c.handle_with_contents(m, r, message, handler) }
     if !shape.unpack(c.objects(), message, m.at, m.size, args, false) { return wayland.rarely(false) }
+    if is_watched { return c.handle_watched(m, r, message, handler, shape.count.to_u64()) }
     connection.drop_incoming(m.size, 0)
     // The handler may destroy the resource, so nothing here uses it afterwards.
     wayland.call_words(handler, c.at, r.at, args, shape.count.to_u64())
+    true
+}
+
+/// Shows a request, whose `count` arguments are unpacked, to the protocol loggers and calls its handler.
+/// False means that there is no memory for that.
+@inline(never)
+priv fn Client.handle_watched(c: Client, m: wayland.Incoming, r: Resource, message: wayland.Message, handler: u64, count: u64) -> bool needs { wayland.Native } {
+    // A logger may send events itself, and those can go through the client's own memory.
+    let args = wayland.C.malloc(wayland.MAX_ARGS * wayland.ARGUMENT_SIZE)
+    if args == 0 { return false }
+    let _ = wayland.C.memcpy(args, c.words(), count * wayland.ARGUMENT_SIZE)
+    c.connection().drop_incoming(m.size, 0)
+    r.log(m.opcode, message, count.to_u32(), args, false)
+    wayland.call_words(handler, c.at, r.at, args, count)
+    wayland.C.free(args)
     true
 }
 
