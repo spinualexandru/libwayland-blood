@@ -6,7 +6,7 @@ namespace wayland.server
 @repr(transparent)
 pub struct EventLoop { pub at: u64 }
 
-priv const LOOP_SIZE: u64 = 176
+priv const LOOP_SIZE: u64 = 192
 
 @inline(always) pub fn EventLoop.is_null(l: EventLoop) -> bool { l.at == 0 }
 @inline(always) priv fn EventLoop.epoll_fd(l: EventLoop) -> i32 needs { std.Unsafe } { wayland.load(l.at, 0) }
@@ -413,6 +413,11 @@ priv fn Timers.place(t: Timers, i: i32, timer: EventSource) needs { std.Unsafe }
 @inline(always) priv fn EventSource.heap_index(s: EventSource) -> i32 needs { std.Unsafe } { wayland.load(s.at, 80) }
 @inline(always) priv fn EventSource.set_heap_index(s: EventSource, i: i32) needs { std.Unsafe } { wayland.store(s.at, 80, i) }
 
+/// The time the timer descriptor is set to, or zero when it is not set. It is behind the fields that
+/// upstream's loop has too.
+@inline(always) priv fn Timers.set_for(t: Timers) -> wayland.Timespec needs { std.Unsafe } { wayland.load(t.at, 88) }
+@inline(always) priv fn Timers.set_set_for(t: Timers, at: wayland.Timespec) needs { std.Unsafe } { wayland.store(t.at, 88, at) }
+
 priv const TFD_TIMER_ABSTIME: i32 = 1
 
 /// Sets the timer descriptor to the earliest deadline, or stops it when no timer is armed.
@@ -420,7 +425,17 @@ priv fn Timers.rearm(t: Timers) -> bool needs { std.Unsafe, wayland.C } {
     let armed = t.active() > 0
     let at = if armed { t.timer(0).deadline() } else { wayland.Timespec { sec: 0, nsec: 0 } }
     // A `struct itimerspec`: no interval, then the time.
-    wayland.C.timerfd_settime(t.source().fd(), if armed { TFD_TIMER_ABSTIME } else { 0 }, [0, 0, at.sec, at.nsec], 0) >= 0
+    let done = wayland.C.timerfd_settime(t.source().fd(), if armed { TFD_TIMER_ABSTIME } else { 0 }, [0, 0, at.sec, at.nsec], 0) >= 0
+    t.set_set_for(if done { at } else { wayland.Timespec { sec: 0, nsec: 0 } })
+    done
+}
+
+/// Makes sure that the timer descriptor fires by the earliest deadline. If it does so before that, no
+/// timer is due, and [[Timers.dispatch]] sets it again. So a timer that is put off again and again,
+/// like the one for an idle user, needs no system call each time.
+priv fn Timers.rearm_if_late(t: Timers) -> bool needs { std.Unsafe, wayland.C } {
+    let at = t.set_for()
+    at.sec > 0 && at <= t.timer(0).deadline() || t.rearm()
 }
 
 priv fn Timers.init(t: Timers, l: EventLoop) needs { std.Unsafe } {
@@ -590,5 +605,5 @@ pub fn EventSource.timer_update(s: EventSource, delay: i32) -> bool needs { std.
         s.set_deadline(deadline)
         if earlier { timers.sift_up(s) } else { timers.sift_down(s) }
     }
-    s.heap_index() != 0 || timers.rearm()
+    s.heap_index() != 0 || timers.rearm_if_late()
 }
