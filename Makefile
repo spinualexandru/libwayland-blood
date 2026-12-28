@@ -21,8 +21,14 @@ LIBDIR ?= $(PREFIX)/lib
 # Where libwayland-cursor looks for themes last.
 ICONDIR ?= $(PREFIX)/share/icons
 
-# Link-time optimization of the libraries: off, thin or full.
+# Link-time optimization of the libraries: off, thin or full. Without ld.lld, Blood
+# leaves it out and does not say so.
 LTO ?= off
+ifneq ($(LTO),off)
+ifeq ($(shell command -v ld.lld || command -v ld.lld-$$(clang -dumpversion | cut -d. -f1)),)
+$(error LTO=$(LTO) needs LLVM's ld.lld)
+endif
+endif
 
 B := build
 GEN := $B/gen
