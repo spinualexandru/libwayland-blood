@@ -43,7 +43,7 @@ $T/cpp-compile-test.o: $(UPSTREAM)/tests/cpp-compile-test.cpp $(GENERATED)
 # The unit tests also call internal functions. Those come from an object that
 # hides everything else.
 $B/everything.o: $B/libwayland.a $B/trap.o
-	$(LD) -r --whole-archive $B/libwayland.a --no-whole-archive $B/trap.o -o $@
+	$(LD) -r -z muldefs $B/trap.o --whole-archive $B/libwayland.a --no-whole-archive -o $@
 
 $B/private.o: $B/everything.o cabi/private.syms
 	$(OBJCOPY) --keep-global-symbols=cabi/private.syms $< $@

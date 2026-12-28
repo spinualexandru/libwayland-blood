@@ -39,6 +39,10 @@ _longjmp(struct __jmp_buf_tag *env, int val)
 
 #else
 
+/* Where the runtime looks for a jump buffer. It is always armed, so that a failed
+ * check reports itself in functions without a frame too. */
+__attribute__((visibility("hidden"))) __thread void *__blood_export_jmp = (void *)64;
+
 __attribute__((visibility("hidden"))) int
 _setjmp(struct __jmp_buf_tag *env);
 

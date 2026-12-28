@@ -4,7 +4,7 @@
 P := $B/port-tests
 
 PORT_TESTS := shm-test cursor-test egl-test trap-test trace-test stream-test fixes-test memory-test
-PORT_CHECKS := $(PORT_TESTS:%=run-%) run-examples check-install check-api check-protocol check-dtd
+PORT_CHECKS := $(PORT_TESTS:%=run-%) run-examples check-install check-api check-protocol check-entries check-dtd
 
 .PHONY: test-port $(PORT_CHECKS)
 test-port: $(PORT_CHECKS)
@@ -53,6 +53,11 @@ check-protocol: $(SCANNER)
 	@mkdir -p $(addprefix $P/protocol/,$(dir $(GENERATED_CODE)))
 	@$(call write_protocol,$P/protocol)
 	@for f in $(GENERATED_CODE); do diff -u $$f $P/protocol/$$f || exit 1; done; echo "ok   generated protocol code"
+
+# So do the functions that C programs call.
+check-entries:
+	@sh cabi/entries.sh $(abspath $P/entries)
+	@for f in src/entries.blood native/entries.h; do diff -u cabi/$$f $P/entries/$$f || exit 1; done; echo "ok   entries of the C functions"
 
 # The scanner carries a copy of the document type definition.
 check-dtd:

@@ -126,7 +126,7 @@ pub fn Display.init_shm(d: Display) -> bool needs { wayland.Native } {
 }
 
 /// Makes a client's `wl_shm` and lists the formats.
-@c_fn("wl_shm_on_bind")
+@c_fn("wl_shm_on_bind_framed")
 pub fn on_bind_shm(client: Client, data: u64, version: u32, id: u32) {
     provide { std.Unsafe, wayland.C } {
         provide { wayland.Call } {
@@ -146,7 +146,7 @@ priv fn send_format(shm: Resource, format: u32) needs { wayland.Native } {
 }
 
 /// Handles `wl_shm.release`, `wl_shm_pool.destroy` and `wl_buffer.destroy`.
-@c_fn("wl_shm_on_destroy")
+@c_fn("wl_shm_on_destroy_framed")
 pub fn on_destroy(client: Client, resource: Resource) {
     provide { std.Unsafe, wayland.C } {
         provide { wayland.Call } { resource.destroy() }
@@ -154,7 +154,7 @@ pub fn on_destroy(client: Client, resource: Resource) {
 }
 
 /// Handles `wl_shm.create_pool`.
-@c_fn("wl_shm_on_create_pool")
+@c_fn("wl_shm_on_create_pool_framed")
 pub fn on_create_pool(client: Client, shm: Resource, id: u32, fd: i32, size: i32) {
     provide { std.Unsafe, wayland.C } {
         provide { wayland.Call } {
@@ -191,7 +191,7 @@ priv fn create_pool(shm: Resource, id: u32, fd: i32, size: i32) needs { wayland.
 }
 
 /// The destructor of a `wl_shm_pool`.
-@c_fn("wl_shm_on_pool_destroyed")
+@c_fn("wl_shm_on_pool_destroyed_framed")
 pub fn on_pool_destroyed(resource: Resource) {
     provide { std.Unsafe, wayland.C } {
         provide { wayland.Call } {
@@ -203,7 +203,7 @@ pub fn on_pool_destroyed(resource: Resource) {
 }
 
 /// Handles `wl_shm_pool.resize`.
-@c_fn("wl_shm_on_resize")
+@c_fn("wl_shm_on_resize_framed")
 pub fn on_resize(client: Client, resource: Resource, size: i32) {
     provide { std.Unsafe, wayland.C } {
         provide { wayland.Call } {
@@ -217,7 +217,7 @@ pub fn on_resize(client: Client, resource: Resource, size: i32) {
 }
 
 /// Handles `wl_shm_pool.create_buffer`.
-@c_fn("wl_shm_on_create_buffer")
+@c_fn("wl_shm_on_create_buffer_framed")
 pub fn on_create_buffer(client: Client, resource: Resource, id: u32, offset: i32, width: i32, height: i32, stride: i32, format: u32) {
     provide { std.Unsafe, wayland.C } {
         provide { wayland.Call } {
@@ -265,7 +265,7 @@ priv fn Display.supports_format(d: Display, format: u32) -> bool needs { std.Uns
 }
 
 /// The destructor of a `wl_buffer` from a pool.
-@c_fn("wl_shm_on_buffer_destroyed")
+@c_fn("wl_shm_on_buffer_destroyed_framed")
 pub fn on_buffer_destroyed(resource: Resource) {
     provide { std.Unsafe, wayland.C } {
         provide { wayland.Call } {
@@ -278,7 +278,7 @@ pub fn on_buffer_destroyed(resource: Resource) {
 }
 
 /// Lets a buffer that the compositor keeps forget its client.
-@c_fn("wl_shm_on_client_destroyed")
+@c_fn("wl_shm_on_client_destroyed_framed")
 pub fn on_client_destroyed(listener: Listener, client: Client) {
     provide { std.Unsafe } {
         ShmBuffer.from_client_listener(listener).set_client(Client { at: 0 })
@@ -390,7 +390,7 @@ pub fn ShmBuffer.end_access(b: ShmBuffer) needs { wayland.Native } {
 priv const SIGBUS_FLAGS: u64 = 0x4000_0004
 
 /// Installs the signal handler, once per process.
-@c_fn("wl_shm_on_first_access")
+@c_fn("wl_shm_on_first_access_framed")
 pub fn on_first_access() {
     provide { std.Unsafe, wayland.C } {
         // A `struct sigaction`: the handler, 1024 bits of blocked signals, the flags and a word that
@@ -432,3 +432,15 @@ pub fn on_sigbus(signal: i32, info: u64, context: u64) needs { wayland.C } {
     let _ = wayland.C.restore_sigaction(SIGBUS, wayland.C.shm_old_action_at().raw(), 0)
     let _ = wayland.C.raise(SIGBUS)
 }
+
+// What C calls. A callback that is marked as safe for signals has no frame for traps of its own, which
+// would take longer than most of them do.
+@c_fn("wl_shm_on_bind", signal_safe: true) pub fn on_bind_shm_entry(client: Client, data: u64, version: u32, id: u32) { on_bind_shm(client, data, version, id) }
+@c_fn("wl_shm_on_destroy", signal_safe: true) pub fn on_destroy_entry(client: Client, resource: Resource) { on_destroy(client, resource) }
+@c_fn("wl_shm_on_create_pool", signal_safe: true) pub fn on_create_pool_entry(client: Client, shm: Resource, id: u32, fd: i32, size: i32) { on_create_pool(client, shm, id, fd, size) }
+@c_fn("wl_shm_on_pool_destroyed", signal_safe: true) pub fn on_pool_destroyed_entry(resource: Resource) { on_pool_destroyed(resource) }
+@c_fn("wl_shm_on_resize", signal_safe: true) pub fn on_resize_entry(client: Client, resource: Resource, size: i32) { on_resize(client, resource, size) }
+@c_fn("wl_shm_on_create_buffer", signal_safe: true) pub fn on_create_buffer_entry(client: Client, resource: Resource, id: u32, offset: i32, width: i32, height: i32, stride: i32, format: u32) { on_create_buffer(client, resource, id, offset, width, height, stride, format) }
+@c_fn("wl_shm_on_buffer_destroyed", signal_safe: true) pub fn on_buffer_destroyed_entry(resource: Resource) { on_buffer_destroyed(resource) }
+@c_fn("wl_shm_on_client_destroyed", signal_safe: true) pub fn on_client_destroyed_entry(listener: Listener, client: Client) { on_client_destroyed(listener, client) }
+@c_fn("wl_shm_on_first_access", signal_safe: true) pub fn on_first_access_entry() { on_first_access() }

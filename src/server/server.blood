@@ -332,7 +332,7 @@ priv fn Client.rest(c: Client) needs { std.Unsafe } {
 }
 
 /// Handles what the event loop reports about the client's socket.
-@c_fn("wl_server_on_client")
+@c_fn("wl_server_on_client_framed")
 pub fn on_client(fd: i32, mask: u32, client: Client) -> i32 {
     provide { std.Unsafe, wayland.C } {
         provide { wayland.Call } { client.serve(mask) }
@@ -493,7 +493,7 @@ priv fn Client.bind_display(c: Client) -> bool needs { wayland.Native } {
 }
 
 /// The destructor of a client's `wl_display` object.
-@c_fn("wl_server_on_display_destroyed")
+@c_fn("wl_server_on_display_destroyed_framed")
 pub fn on_display_destroyed(display_resource: Resource) {
     provide { std.Unsafe } { display_resource.client().set_display_resource(Resource { at: 0 }) }
 }
@@ -820,7 +820,7 @@ pub fn Global.destroy(g: Global) needs { wayland.Native } {
 pub fn Global.name(g: Global, c: Client) -> u32 needs { std.Unsafe, wayland.Call } { if g.is_visible(c) { g.number() } else { 0 } }
 
 /// Handles `wl_registry.bind`.
-@c_fn("wl_server_on_bind")
+@c_fn("wl_server_on_bind_framed")
 pub fn on_bind(client: Client, registry: Resource, name: u32, interface: u64, version: u32, id: u32) {
     provide { std.Unsafe, wayland.C } {
         provide { wayland.Call } { client.bind(registry, name, interface, version, id) }
@@ -851,7 +851,7 @@ priv fn Client.bind(c: Client, registry: Resource, name: u32, interface: u64, ve
 }
 
 /// Handles `wl_display.sync`.
-@c_fn("wl_server_on_sync")
+@c_fn("wl_server_on_sync_framed")
 pub fn on_sync(client: Client, display_resource: Resource, id: u32) {
     provide { std.Unsafe, wayland.C } {
         provide { wayland.Call } { client.sync(id) }
@@ -866,7 +866,7 @@ priv fn Client.sync(c: Client, id: u32) needs { wayland.Native } {
 }
 
 /// Handles `wl_display.get_registry`.
-@c_fn("wl_server_on_get_registry")
+@c_fn("wl_server_on_get_registry_framed")
 pub fn on_get_registry(client: Client, display_resource: Resource, id: u32) {
     provide { std.Unsafe, wayland.C } {
         provide { wayland.Call } { client.make_registry(id) }
@@ -892,7 +892,7 @@ priv fn Client.make_registry(c: Client, id: u32) needs { wayland.Native } {
 }
 
 /// The destructor of a registry.
-@c_fn("wl_server_on_registry_destroyed")
+@c_fn("wl_server_on_registry_destroyed_framed")
 pub fn on_registry_destroyed(registry: Resource) {
     provide { std.Unsafe, wayland.C } {
         provide { wayland.Call } {
@@ -973,7 +973,7 @@ priv fn Display.open(d: Display) -> bool needs { wayland.Native } {
 }
 
 /// Resets the event descriptor that [[Display.terminate]] wrote to.
-@c_fn("wl_server_on_terminate")
+@c_fn("wl_server_on_terminate_framed")
 pub fn on_terminate(fd: i32, mask: u32, display: Display) -> i32 {
     provide { std.Unsafe, wayland.C } {
         display.set_stopped(display.has_events())
@@ -1325,7 +1325,7 @@ priv fn Socket.accept_on(s: Socket, fd: i32, d: Display) -> bool needs { std.Uns
 }
 
 /// Handles a connection to a display's socket.
-@c_fn("wl_server_on_connection")
+@c_fn("wl_server_on_connection_framed")
 pub fn on_connection(fd: i32, mask: u32, display: Display) -> i32 {
     provide { std.Unsafe, wayland.C } {
         provide { wayland.Call } {
@@ -1450,3 +1450,14 @@ pub fn Display.add_global(d: Display, interface: wayland.Interface, data: u64, b
 
 /// Deprecated: use [[Global.destroy]].
 pub fn Display.remove_global(d: Display, g: Global) needs { wayland.Native } { g.destroy() }
+
+// What C calls. A callback that is marked as safe for signals has no frame for traps of its own, which
+// would take longer than most of them do.
+@c_fn("wl_server_on_client", signal_safe: true) pub fn on_client_entry(fd: i32, mask: u32, client: Client) -> i32 { on_client(fd, mask, client) }
+@c_fn("wl_server_on_display_destroyed", signal_safe: true) pub fn on_display_destroyed_entry(display_resource: Resource) { on_display_destroyed(display_resource) }
+@c_fn("wl_server_on_bind", signal_safe: true) pub fn on_bind_entry(client: Client, registry: Resource, name: u32, interface: u64, version: u32, id: u32) { on_bind(client, registry, name, interface, version, id) }
+@c_fn("wl_server_on_sync", signal_safe: true) pub fn on_sync_entry(client: Client, display_resource: Resource, id: u32) { on_sync(client, display_resource, id) }
+@c_fn("wl_server_on_get_registry", signal_safe: true) pub fn on_get_registry_entry(client: Client, display_resource: Resource, id: u32) { on_get_registry(client, display_resource, id) }
+@c_fn("wl_server_on_registry_destroyed", signal_safe: true) pub fn on_registry_destroyed_entry(registry: Resource) { on_registry_destroyed(registry) }
+@c_fn("wl_server_on_terminate", signal_safe: true) pub fn on_terminate_entry(fd: i32, mask: u32, display: Display) -> i32 { on_terminate(fd, mask, display) }
+@c_fn("wl_server_on_connection", signal_safe: true) pub fn on_connection_entry(fd: i32, mask: u32, display: Display) -> i32 { on_connection(fd, mask, display) }

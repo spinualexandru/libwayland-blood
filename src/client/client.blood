@@ -465,7 +465,7 @@ priv fn Proxy.create_outgoing(p: Proxy, s: wayland.Signature, args: u64, interfa
 }
 
 /// Handles `wl_display.error`.
-@c_fn("wl_client_on_error")
+@c_fn("wl_client_on_error_framed")
 pub fn on_error(data: u64, display: u64, object: u64, code: u32, message: u64) {
     provide { std.Unsafe, wayland.C } {
         let d = Display { at: display }
@@ -481,7 +481,7 @@ pub fn on_error(data: u64, display: u64, object: u64, code: u32, message: u64) {
 }
 
 /// Handles `wl_display.delete_id`.
-@c_fn("wl_client_on_delete_id")
+@c_fn("wl_client_on_delete_id_framed")
 pub fn on_delete_id(data: u64, display: u64, id: u32) {
     provide { std.Unsafe, wayland.C } {
         let d = Display { at: display }
@@ -670,7 +670,7 @@ pub fn Display.roundtrip_queue(d: Display, q: EventQueue) -> i32 needs { wayland
 }
 
 /// Handles `wl_callback.done` for [[Display.roundtrip_queue]].
-@c_fn("wl_client_on_sync")
+@c_fn("wl_client_on_sync_framed")
 pub fn on_sync(done: u64, callback: u64, serial: u32) {
     provide { std.Unsafe, wayland.C } {
         wayland.store<u64>(done, 0, 1)
@@ -1097,3 +1097,9 @@ pub fn Proxy.destroy_wrapper(p: Proxy) needs { std.Unsafe, wayland.C } {
     d.unlock()
     wayland.C.free(p.at)
 }
+
+// What C calls. A callback that is marked as safe for signals has no frame for traps of its own, which
+// would take longer than most of them do.
+@c_fn("wl_client_on_error", signal_safe: true) pub fn on_error_entry(data: u64, display: u64, object: u64, code: u32, message: u64) { on_error(data, display, object, code, message) }
+@c_fn("wl_client_on_delete_id", signal_safe: true) pub fn on_delete_id_entry(data: u64, display: u64, id: u32) { on_delete_id(data, display, id) }
+@c_fn("wl_client_on_sync", signal_safe: true) pub fn on_sync_entry(done: u64, callback: u64, serial: u32) { on_sync(done, callback, serial) }

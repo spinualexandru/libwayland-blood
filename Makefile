@@ -65,6 +65,7 @@ XDG_SHELL := examples/protocol/xdg-shell.xml
 
 protocol: $(SCANNER)
 	$(call write_protocol,.)
+	sh cabi/entries.sh $(CURDIR)/cabi
 
 ## The libraries
 
@@ -87,13 +88,18 @@ CORE_SOURCES := workspace.blood package.blood $(wildcard native/*.c native/*.h) 
 
 # One archive holds the C entry points of three libraries. The fourth calls the
 # client library instead of containing it.
-$B/libwayland.a: $(CORE_SOURCES) cabi/package.blood $(wildcard cabi/src/*.blood cabi/native/*varargs*)
+$B/libwayland.a: $(CORE_SOURCES) cabi/package.blood $(wildcard cabi/src/*.blood cabi/native/*varargs*) \
+		cabi/native/entries.c cabi/native/entries.h
 	@mkdir -p $(@D)
 	$(BLOOD_BUILD) wayland.cabi --emit staticlib -o $@
 
 $B/libwayland-cursor.a: $(CORE_SOURCES) cabi/cursor/package.blood $(wildcard cabi/cursor/src/*.blood)
 	@mkdir -p $(@D)
 	$(BLOOD_BUILD) wayland.cabi.cursor --emit staticlib -o $@
+
+$B/entries.o: cabi/native/entries.S cabi/native/entries.h
+	@mkdir -p $(@D)
+	$(CC) -c $< -o $@
 
 # After a failed check, a call of the cursor library returns. Anywhere else the
 # program ends.
@@ -114,9 +120,9 @@ $B/icon-dir: FORCE
 .PHONY: FORCE
 FORCE:
 
-$(CLIENT): cabi/client.map $B/libwayland.a $B/trap.o
-$(SERVER): cabi/server.map $B/libwayland.a $B/trap.o
-$(EGL): cabi/egl.map $B/libwayland.a $B/trap.o
+$(CLIENT): cabi/client.map $B/libwayland.a $B/trap.o $B/entries.o
+$(SERVER): cabi/server.map $B/libwayland.a $B/trap.o $B/entries.o
+$(EGL): cabi/egl.map $B/libwayland.a $B/trap.o $B/entries.o
 $(CURSOR): cabi/cursor.map $B/libwayland-cursor.a $B/cursor-trap.o $B/icon-dir.o $(CLIENT)
 
 SYSTEM_LIBS := -lpthread -lm -ldl
@@ -125,12 +131,15 @@ SYSTEM_LIBS := -lpthread -lm -ldl
 # lists. The linker drops the parts of the archive that these do not reach. The
 # soname is the file's name without the last two numbers.
 $(LIBRARIES): soname = $(basename $(basename $(@F)))
+# The objects come first, and muldefs makes what they define count: the entries in
+# place of the exported functions, and the settings of trap.c in place of the runtime's.
 $(LIBRARIES):
 	@mkdir -p $(@D)
 	$(CC) -shared -o $@ -Wl,-soname,$(soname) \
 		-Wl,--version-script=$(filter %.map,$^) -Wl,--no-undefined-version -Wl,--no-undefined \
-		-Wl,--gc-sections -Wl,--whole-archive $(filter %.a,$^) -Wl,--no-whole-archive \
-		$(filter %.o,$^) $(filter $B/lib/%,$^) $(SYSTEM_LIBS)
+		-Wl,--gc-sections -Wl,-z,muldefs $(filter %.o,$^) \
+		-Wl,--whole-archive $(filter %.a,$^) -Wl,--no-whole-archive \
+		$(filter $B/lib/%,$^) $(SYSTEM_LIBS)
 	ln -sf $(@F) $(@D)/$(soname)
 	ln -sf $(soname) $(@D)/$(basename $(soname))
 
