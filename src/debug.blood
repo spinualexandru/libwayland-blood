@@ -126,7 +126,10 @@ pub fn print_discarded(h: Header, known: bool, fds: u32) needs { std.Unsafe, C }
 }
 
 /// Prints the message to stderr as one trace line.
-pub fn Closure.print(c: Closure, target: Object, trace: Trace) needs { std.Unsafe, C } {
+pub fn Closure.print(c: Closure, target: Object, trace: Trace) needs { std.Unsafe, C } { print_message(target, c.message(), c.arg(0).at, trace) }
+
+/// Prints a message with the [[Argument]] slots at `args` to stderr as one trace line.
+pub fn print_message(target: Object, message: Message, args: u64, trace: Trace) needs { std.Unsafe, C } {
     let color = C.debug_color_at().read() != 0
     let out = std.bytes.Bytes.new()
     push_time(mut out, color)
@@ -156,14 +159,14 @@ pub fn Closure.print(c: Closure, target: Object, trace: Trace) needs { std.Unsaf
     out.push_u64(target.id().to_u64())
     if color { out.push_bytes(CYAN) }
     out.push_byte('.')
-    push_c(mut out, c.message().name())
+    push_c(mut out, message.name())
     if color { out.push_bytes(RESET) }
     out.push_byte('(')
 
-    let s = c.signature()
+    let s = message.decode_signature()
     for i in 0..s.count {
         if i > 0 { out.push_str(", ") }
-        push_argument(mut out, c.arg(i), s.types[i], c.message().type_at(i), trace.ids_are_objects)
+        push_argument(mut out, Argument { at: args + i * ARGUMENT_SIZE }, s.types[i], message.type_at(i), trace.ids_are_objects)
     }
 
     out.push_byte(')')

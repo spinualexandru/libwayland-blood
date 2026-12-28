@@ -1,0 +1,477 @@
+// The short ways through the library: from a message's arguments straight into the connection's buffer,
+// and from there straight to the handler. Upstream has nothing like it. There, every message becomes a
+// `wl_closure` first. Here only the unusual ones do.
+namespace wayland
+
+/// What kinds of arguments a message has. In the sets, the lowest bit stands for the first argument.
+@derive(Copy)
+pub struct Shape {
+    pub count: u32
+    pub objects: u32
+    pub new_ids: u32
+    pub nullable: u32
+    /// Whether every argument is one word: a number, an object or a new id. If not, the rest of this
+    /// means nothing.
+    pub is_plain: bool
+}
+
+/// The shape of a message.
+@inline(always)
+pub fn Message.shape(m: Message) -> Shape needs { std.Unsafe } {
+    let signature = sound(m.signature())
+    let objects: u32 = 0
+    let new_ids: u32 = 0
+    let nullable: u32 = 0
+    let bit: u32 = 1
+    let i: u32 = 0
+    let is_plain = loop {
+        let letter: u8 = load(signature, i.to_u64())
+        i = i.wrapping_add(1)
+        if letter == 'u' || letter == 'i' || letter == 'f' {
+            bit <<= 1
+        } else if letter == 0 {
+            break true
+        } else if letter == 'o' {
+            objects |= bit
+            bit <<= 1
+        } else if letter == 'n' {
+            new_ids |= bit
+            bit <<= 1
+        } else if letter == '?' {
+            nullable |= bit
+        } else if letter == 's' || letter == 'a' || letter == 'h' {
+            break false
+        }
+    }
+    let count = bit.trailing_zeros()
+    Shape { count, objects, new_ids, nullable, is_plain: is_plain && count <= MAX_ARGS.to_u32() }
+}
+
+/// The shape of a message with this signature. The code that the scanner writes has it as a constant, so
+/// it is there before the program runs. All the arguments have to be words.
+pub fn Shape.of(signature: str) -> Shape {
+    let s = Shape { count: 0, objects: 0, new_ids: 0, nullable: 0, is_plain: true }
+    for i in 0..signature.len() {
+        let bit = 1u32 << s.count
+        match signature.byte(i) {
+            '?' => {
+                s.nullable |= bit
+                continue
+            }
+            'o' => { s.objects |= bit }
+            'n' => { s.new_ids |= bit }
+            'i' | 'u' | 'f' => {}
+            's' | 'a' | 'h' => { s.is_plain = false }
+            _ => continue
+        }
+        s.count += 1
+    }
+    s
+}
+
+/// The most a message takes without the contents of its strings and arrays: the header, and a word
+/// for each argument.
+priv const MOST_WORDS: u64 = 8 + MAX_ARGS * 4
+
+/// Writes a message from `sender` behind the head of the connection's buffer, without asking for a
+/// flush. `args` is an array of [[Argument]] slots.
+///
+/// False means that nothing has happened, and that the message has to go through a [[Closure]]. That
+/// does everything this leaves out: flush to make room, let the buffer grow, wrap around in it, send
+/// descriptors, and report what is wrong with an argument.
+///
+/// On a server `owner` is the client. Its objects are the only ones the message may mention.
+@inline(always)
+pub fn Connection.post(c: Connection, sender: Object, opcode: u32, message: Message, args: u64, owner: u64 = 0) -> bool needs { std.Unsafe, C } {
+    let shape = message.shape()
+    if !shape.is_plain { return c.post_contents(sender, opcode, message, args, owner) }
+    let out = Ring { at: sound(c.output().at) }
+    let head = out.head()
+    let used = head - out.tail()
+    let bits = out.size_bits()
+    if bits > 31 { return rarely(false) }
+    let capacity: u64 = 1 << bits.to_u64()
+    let start = head & (capacity - 1)
+    if used > DEFAULT_BUFFER_SIZE - MOST_WORDS || capacity - start < MOST_WORDS || head & 3 != 0 { return rarely(false) }
+
+    let to = sound(out.data()) + start
+    let references = shape.objects | shape.new_ids
+    if shape.count > 0 {
+        let from = sound(args)
+        for i in 0..shape.count {
+            let slot = from + i.to_u64() * ARGUMENT_SIZE
+            let word: u32 = load(slot, 0)
+            if references >> i & 1 != 0 {
+                let object: u64 = load(slot, 0)
+                if object == 0 {
+                    if (shape.nullable & ~shape.new_ids) >> i & 1 == 0 { return rarely(false) }
+                } else {
+                    let o = sound(object)
+                    if owner != 0 && load<u64>(o, 64) != owner { return rarely(false) }
+                    word = load(o, 16)
+                }
+            }
+            store(to, 8 + i.to_u64() * 4, word)
+        }
+    }
+
+    let size = 8 + shape.count * 4
+    store(to, 0, sender.id())
+    store(to, 4, size << 16 | opcode & 0xffff)
+    out.set_head(head + size.to_u64())
+    true
+}
+
+/// [[Connection.post]] with a word for each argument from Blood: a number, or the address of an object.
+/// `created` is the object for a new id, if the caller made one. Where `shape` is a constant, all that
+/// is left of this are the checks for room and a store for each word.
+@inline(always)
+pub fn Connection.post_words(c: Connection, sender: Object, opcode: u32, shape: Shape, args: [u64], created: u64 = 0, owner: u64 = 0) -> bool needs { std.Unsafe } {
+    let out = Ring { at: sound(c.output().at) }
+    let size = 8 + args.len() * 4
+    let head = out.head()
+    let used = head - out.tail()
+    let bits = out.size_bits()
+    if bits > 31 { return rarely(false) }
+    let capacity: u64 = 1 << bits.to_u64()
+    let start = head & (capacity - 1)
+    if used + size > DEFAULT_BUFFER_SIZE || start + size > capacity || head & 3 != 0 { return rarely(false) }
+
+    let to = sound(out.data()) + start
+    for i in 0..args.len() {
+        let bit = 1u32 << i.to_u32()
+        let word = args[i].to_u32()
+        if (shape.objects | shape.new_ids) & bit != 0 {
+            let object = if created != 0 && shape.new_ids & bit != 0 { created } else { args[i] }
+            if object == 0 {
+                if shape.nullable & ~shape.new_ids & bit == 0 { return rarely(false) }
+            } else {
+                let o = sound(object)
+                if owner != 0 && load<u64>(o, 64) != owner { return rarely(false) }
+                word = load(o, 16)
+            }
+        }
+        store(to, 8 + i * 4, word)
+    }
+    store(to, 0, sender.id())
+    store(to, 4, size.to_u32() << 16 | opcode)
+    out.set_head(head + size)
+    true
+}
+
+/// [[Connection.post]] for messages with strings, arrays or descriptors.
+@inline(never)
+priv fn Connection.post_contents(c: Connection, sender: Object, opcode: u32, message: Message, args: u64, owner: u64) -> bool needs { std.Unsafe, C } {
+    let out = c.output()
+    let head = out.head()
+    let used = head - out.tail()
+    let capacity = out.capacity()
+    let start = head & (capacity - 1)
+    if used > DEFAULT_BUFFER_SIZE - MOST_WORDS || capacity - start < MOST_WORDS || head & 3 != 0 { return false }
+    // The words fit now. This is what the contents of strings and arrays may take.
+    let spare = std.num.min(DEFAULT_BUFFER_SIZE - used, capacity - start) - MOST_WORDS
+
+    let to = out.data() + start
+    let next: u64 = 8
+    let from: u64 = 0
+    let nullable = false
+    let signature = message.signature()
+    let at: u64 = 0
+    loop {
+        let letter: u8 = load(signature, at)
+        at += 1
+        match letter {
+            'i' | 'u' | 'f' => {
+                if from == MAX_ARGS * ARGUMENT_SIZE { return false }
+                store<u32>(to, next, load(args, from))
+            }
+            'o' | 'n' => {
+                if from == MAX_ARGS * ARGUMENT_SIZE { return false }
+                let object: u64 = load(args, from)
+                if object != 0 {
+                    if owner != 0 && load<u64>(object, 64) != owner { return false }
+                    store<u32>(to, next, load(object, 16))
+                } else {
+                    if letter == 'n' || !nullable { return false }
+                    store<u32>(to, next, 0)
+                }
+            }
+            's' => {
+                if from == MAX_ARGS * ARGUMENT_SIZE { return false }
+                let text: u64 = load(args, from)
+                if text != 0 {
+                    let size = C.strlen(text) + 1
+                    if size > spare { return false }
+                    let padded = (size + 3) & ~3
+                    if padded > spare { return false }
+                    spare -= padded
+                    store<u32>(to, next, size.to_u32())
+                    store<u32>(to, next + padded, 0)
+                    let _ = C.memcpy(to + next + 4, text, size)
+                    next += padded
+                } else {
+                    if !nullable { return false }
+                    store<u32>(to, next, 0)
+                }
+            }
+            'a' => {
+                if from == MAX_ARGS * ARGUMENT_SIZE { return false }
+                let array = Array { at: load(args, from) }
+                if array.at == 0 { return false }
+                let size = array.size()
+                if size > spare { return false }
+                let padded = (size + 3) & ~3
+                if padded > spare { return false }
+                spare -= padded
+                store<u32>(to, next, size.to_u32())
+                if size > 0 {
+                    store<u32>(to, next + padded, 0)
+                    let _ = C.memcpy(to + next + 4, array.data(), size)
+                    next += padded
+                }
+            }
+            0 => break
+            'h' => return false
+            '?' => {
+                nullable = true
+                continue
+            }
+            _ => continue
+        }
+        nullable = false
+        from += ARGUMENT_SIZE
+        next += 4
+    }
+
+    store<u32>(to, 0, sender.id())
+    store<u32>(to, 4, next.to_u32() << 16 | opcode & 0xffff)
+    out.produce(next)
+    true
+}
+
+/// The message at the front of a connection's buffer.
+@derive(Copy)
+pub struct Incoming {
+    /// Its address, a multiple of four. The message is in one piece there.
+    pub at: u64
+    pub id: u32
+    pub opcode: u32
+    /// In bytes, with the header. 0 if there is no message.
+    pub size: u64
+}
+
+/// The oldest received message. There is none if it has not arrived whole, wraps around in the
+/// buffer, or is larger than a message may be.
+///
+/// This is no `Option`: the compiler would build one in memory, byte by byte next to its tag, and read
+/// it back in larger pieces. A processor has to wait for that until all the bytes are in its cache.
+@inline(always)
+pub fn Connection.incoming(c: Connection) -> Incoming needs { std.Unsafe } {
+    let input = c.input()
+    let tail = input.tail()
+    let waiting = input.head() - tail
+    let start = tail & (input.capacity() - 1)
+    let whole = std.num.min(std.num.min(waiting, input.capacity() - start), MAX_MESSAGE_SIZE)
+    let at = input.data() + start
+    let id: u32 = 0
+    let opcode: u32 = 0
+    let size: u64 = 0
+    if whole < 8 || start & 3 != 0 {
+        size = rarely(0u64)
+    } else {
+        let word: u32 = load(at, 4)
+        id = load(at, 0)
+        opcode = word & 0xffff
+        size = (word >> 16).to_u64()
+        if size < 8 || size > whole { size = rarely(0u64) }
+    }
+    Incoming { at, id, opcode, size }
+}
+
+/// Drops a message and its descriptors from the buffers.
+@inline(always)
+pub fn Connection.drop_incoming(c: Connection, size: u64, fds: u64) needs { std.Unsafe } {
+    c.input().consume(size)
+    if fds > 0 { c.fds_in().consume(fds * 4) }
+}
+
+/// What [[Connection.unpack]] found in a message. In the sets, the lowest bit stands for the first
+/// argument.
+@derive(Copy)
+pub struct Unpacked {
+    /// False means that something is wrong or unusual, and that nothing has happened yet, except
+    /// that new ids may be reserved. Then a [[Closure]] has to find out what it is.
+    pub good: bool
+    pub count: u64
+    /// The arguments that are objects, new ids and descriptors.
+    pub objects: u32
+    pub new_ids: u32
+    pub fds: u32
+    /// How many descriptors there are. They are still in the connection's buffer.
+    pub fd_count: u64
+    /// Memory with the contents of strings and arrays, for the caller to free, or 0.
+    pub memory: u64
+}
+
+priv const BAD: Unpacked = Unpacked { good: false, count: 0, objects: 0, new_ids: 0, fds: 0, fd_count: 0, memory: 0 }
+
+/// How much memory the contents of a message can take once they are unpacked. An array needs a
+/// `struct wl_array` for the word it is on the wire.
+@inline(always)
+pub fn contents_size(size: u64) -> u64 { size + 8 + std.num.min(size / 4, MAX_ARGS) * ARRAY_SIZE }
+
+/// Unpacks the arguments of the message at `at` into the [[Argument]] slots at `to`, if they are all one
+/// word each. See [[Connection.unpack]].
+@inline(always)
+pub fn Shape.unpack(s: Shape, objects: ObjectMap, message: Message, at: u64, size: u64, to: u64, on_client: bool) -> bool needs { std.Unsafe, C } {
+    if size < 8 + s.count.to_u64() * 4 { return rarely(false) }
+    let from = sound(at)
+    let slots = sound(to)
+    let references = s.objects | s.new_ids
+    for i in 0..s.count {
+        let word: u32 = load(from, 8 + i.to_u64() * 4)
+        let value = word.to_u64()
+        if references >> i & 1 != 0 {
+            if s.new_ids >> i & 1 != 0 {
+                if word == 0 || !objects.reserve_new(word) { return rarely(false) }
+            } else if word == 0 {
+                if s.nullable >> i & 1 == 0 { return rarely(false) }
+            } else {
+                let entry = objects.word(word)
+                if entry == 0 || entry & 1 != 0 { return rarely(false) }
+                if on_client && entry & 2 != 0 {
+                    value = 0
+                } else {
+                    value = entry & ~3
+                    let wanted = message.type_at(i.to_u64())
+                    let has = Object { at: value }.interface()
+                    if wanted.at != 0 && has != wanted && !has.equal(wanted) { return rarely(false) }
+                }
+            }
+        }
+        store(slots, i.to_u64() * ARGUMENT_SIZE, value)
+    }
+    true
+}
+
+/// Unpacks the arguments of the message at `at` into the [[Argument]] slots at `to`. Object arguments
+/// become the objects themselves. New ids are reserved in `objects`, and stay ids.
+///
+/// The contents of strings and arrays go to `contents`, which has [[contents_size]] bytes. If that is
+/// 0, they go to memory from here if there are any. `on_client` tells which side this is.
+@inline(never)
+pub fn Connection.unpack(c: Connection, objects: ObjectMap, message: Message, at: u64, size: u64, to: u64, contents: u64, on_client: bool) -> Unpacked needs { std.Unsafe, C } {
+    let end = size & ~3
+    let next: u64 = 8
+    let count: u64 = 0
+    let bit: u32 = 1
+    let object_set: u32 = 0
+    let new_ids: u32 = 0
+    let fds: u32 = 0
+    let fd_count: u64 = 0
+    let nullable = false
+    // Where the next contents go.
+    let memory: u64 = 0
+    let room = contents
+    let signature = message.signature()
+    let letter_at: u64 = 0
+
+    let good = loop {
+        let letter: u8 = load(signature, letter_at)
+        letter_at += 1
+        if letter == 0 { break true }
+        let is_word = letter == 'u' || letter == 'i' || letter == 'f'
+        if !is_word && letter != 'o' && letter != 'n' && letter != 's' && letter != 'a' && letter != 'h' {
+            if letter == '?' { nullable = true }
+            continue
+        }
+        if count == MAX_ARGS { break false }
+
+        if letter == 'h' {
+            let fds_in = c.fds_in()
+            if fds_in.len() < fd_count * 4 + 4 { break false }
+            let fd: u32 = load(fds_in.data(), (fds_in.tail() + fd_count * 4) & (fds_in.capacity() - 1))
+            store<u64>(to, count * ARGUMENT_SIZE, fd.to_u64())
+            fds |= bit
+            fd_count += 1
+        } else {
+            if next >= end { break false }
+            let word: u32 = load(at, next)
+            next += 4
+            let value = word.to_u64()
+            if !is_word {
+                if letter == 'o' {
+                    if word != 0 {
+                        let entry = objects.word(word)
+                        if entry == 0 || entry & 1 != 0 { break false }
+                        if on_client && entry & 2 != 0 {
+                            value = 0
+                        } else {
+                            value = entry & ~3
+                            let wanted = message.type_at(count)
+                            let has = Object { at: value }.interface()
+                            if wanted.at != 0 && has != wanted && !has.equal(wanted) { break false }
+                        }
+                        object_set |= bit
+                    } else if !nullable { break false }
+                } else if letter == 'n' {
+                    if word == 0 || !objects.reserve_new(word) { break false }
+                    new_ids |= bit
+                } else if word != 0 || letter == 'a' {
+                    let padded = (value + 3) & ~3
+                    if padded > end - next { break false }
+                    if room == 0 {
+                        memory = C.malloc(contents_size(size))
+                        if memory == 0 { break false }
+                        room = memory
+                    }
+                    if letter == 's' {
+                        let from = at + next
+                        if load<u8>(from, value - 1) != 0 || C.strlen(from) != value - 1 { break false }
+                        let _ = C.memcpy(room, from, value)
+                        value = room
+                        room += padded
+                    } else {
+                        let array = Array { at: (room + 7) & ~7 }
+                        let data = array.at + ARRAY_SIZE
+                        array.set_size(value)
+                        // No storage of its own marks an array whose bytes belong to the message.
+                        array.set_alloc(0)
+                        array.set_data(data)
+                        if value > 0 { let _ = C.memcpy(data, at + next, value) }
+                        value = array.at
+                        room = data + padded
+                    }
+                    next += padded
+                } else if !nullable { break false }
+            }
+            store<u64>(to, count * ARGUMENT_SIZE, value)
+        }
+        nullable = false
+        count += 1
+        bit <<= 1
+    }
+
+    if !good {
+        if memory != 0 { C.free(memory) }
+        return BAD
+    }
+    Unpacked { good: true, count, objects: object_set, new_ids, fds, fd_count, memory }
+}
+
+/// Calls the message handler `f` with `data`, `target` and the `count` words at `args`. A function
+/// does not see the registers behind its own arguments, so the usual short messages share one call.
+@inline(always)
+pub fn call_words(f: u64, data: u64, target: u64, args: u64, count: u64) needs { std.Unsafe, Call } {
+    if count <= 4 {
+        let words: [u64; 4] = load(args, 0)
+        Call.args4(f, data, target, words[0], words[1], words[2], words[3])
+    } else {
+        call_many(f, data, target, args, count)
+    }
+}
+
+@inline(never)
+priv fn call_many(f: u64, data: u64, target: u64, args: u64, count: u64) needs { std.Unsafe, Call } {
+    call_handler(f, data, target, load(args, 0), count)
+}

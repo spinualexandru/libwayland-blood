@@ -15,9 +15,9 @@ priv const CONTROL_SIZE: u64 = CMSG_HEADER + MAX_FDS_OUT * 4
 /// `EOVERFLOW`: more descriptors arrived than the buffer may hold.
 priv const EOVERFLOW: i32 = 75
 
-@inline(always) priv fn Connection.input(c: Connection) -> Ring { Ring { at: c.at } }
-@inline(always) priv fn Connection.output(c: Connection) -> Ring { Ring { at: c.at + 32 } }
-@inline(always) priv fn Connection.fds_in(c: Connection) -> Ring { Ring { at: c.at + 64 } }
+@inline(always) pub fn Connection.input(c: Connection) -> Ring { Ring { at: c.at } }
+@inline(always) pub fn Connection.output(c: Connection) -> Ring { Ring { at: c.at + 32 } }
+@inline(always) pub fn Connection.fds_in(c: Connection) -> Ring { Ring { at: c.at + 64 } }
 @inline(always) priv fn Connection.fds_out(c: Connection) -> Ring { Ring { at: c.at + 96 } }
 @inline(always) pub fn Connection.fd(c: Connection) -> i32 needs { std.Unsafe } { load(c.at, 128) }
 @inline(always) priv fn Connection.want_flush(c: Connection) -> bool needs { std.Unsafe } { load<i32>(c.at, 132) != 0 }
@@ -90,8 +90,12 @@ pub struct Header {
 /// The header of the oldest received message. At least 8 bytes must be waiting.
 @inline(always)
 pub fn Connection.header(c: Connection) -> Header needs { std.Unsafe, C } {
-    let words = c.iov()
-    c.peek(words, 8)
+    let input = c.input()
+    let start = input.tail() & (input.capacity() - 1)
+    let words = if start & 3 == 0 && input.capacity() - start >= 8 { input.data() + start } else {
+        c.peek(c.iov(), 8)
+        c.iov()
+    }
     let word: u32 = load(words, 4)
     Header { id: load(words, 0), opcode: word & 0xffff, size: word >> 16 }
 }
@@ -133,7 +137,9 @@ pub fn Connection.flush(c: Connection) -> i32 needs { std.Unsafe, C } {
     }
 
     c.set_want_flush(false)
-    (output.head() - start).to_i32()
+    let sent = (output.head() - start).to_i32()
+    output.rewind()
+    sent
 }
 
 /// Puts the next batch of descriptors into the control message and returns its length.
@@ -149,6 +155,7 @@ priv fn Connection.build_control(c: Connection) -> u64 needs { std.Unsafe, C } {
 /// 0 means the other side hung up and nothing is left. -1 sets `errno`.
 pub fn Connection.read(c: Connection) -> i32 needs { std.Unsafe, C } {
     let input = c.input()
+    if input.len() == 0 { input.rewind() }
     loop {
         let waiting = input.len().to_i32()
         if input.is_full() { return waiting }
@@ -165,8 +172,15 @@ pub fn Connection.read(c: Connection) -> i32 needs { std.Unsafe, C } {
         if got == 0 { return waiting }
         if got < 0 { return if errno() == EAGAIN && waiting > 0 { waiting } else { -1 } }
 
+        // A read that brings descriptors stops behind them. Any other short one has emptied the socket.
+        let is_last = msg.first_control().is_null() && got.to_u64() < input.capacity() - input.len()
         if !c.take_control(msg) { return -1 }
         input.produce(got.to_u64())
+        if is_last {
+            // What the next read would say. An event that nothing can be done with fails with it.
+            set_errno(EAGAIN)
+            return input.len().to_i32()
+        }
     }
 }
 

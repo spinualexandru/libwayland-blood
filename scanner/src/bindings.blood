@@ -159,6 +159,8 @@ priv fn Message.creates(m: Message, interface: str) -> bool {
 priv fn Bindings.push_sender(b: Bindings, mut out: str, i: Interface, m: Message, opcode: u64) {
     let t = type_name(i.name)
     let params = "o: $t"
+    // Numbers and objects are a word each, which goes straight to where the message is sent from.
+    let is_plain = !m.args.any { a => a.kind is .String | .Array | .Fd || a.is_any_new_id() }
     let values: Vec<str> = []
     let created: Option<str> = .None
     let is_any = false
@@ -171,21 +173,24 @@ priv fn Bindings.push_sender(b: Bindings, mut out: str, i: Interface, m: Message
                 values.push(".Uint(version)")
                 is_any = true
             }
-            values.push(".NewId(0)")
+            values.push(if is_plain { "0" } else { ".NewId(0)" })
             created = .Some(if a.interface is .Some(name) { b.type_of(name) } else { b.handle() })
             continue
         }
         params.push(", $name: ${b.sent_type(a)}")
-        values.push(b.sent_value(a, name))
+        values.push(if is_plain { b.sent_word(a, name) } else { b.sent_value(a, name) })
     }
+    let shape = "${short_name(i.name)}_${m.name}_shape".ascii_upper_str()
+    if is_plain { out.push("priv const $shape: wayland.Shape = wayland.Shape.of(\"${letters_of(m)}\")\n\n") }
+    let function_called = if is_plain { "send_words($opcode, $shape, " } else if b.side is .Client { "send_request($opcode, " } else { "send_event($opcode, " }
 
     let (function, services, call) = match b.side {
         .Client => {
             let object = if i.name == "wl_display" { "o.proxy()" } else { "o.proxy" }
             let options = if is_any { ", 0, interface, version" } else if m.is_destructor { ", wayland.client.MARSHAL_DESTROY" } else { "" }
-            (i.method_name(m), "std.Unsafe, wayland.C", "$object.send_request($opcode, [${std.text.join(values, ", ")}]$options)")
+            (i.method_name(m), "std.Unsafe, wayland.C", "$object.$function_called[${std.text.join(values, ", ")}]$options)")
         },
-        .Server => ("send_${m.name}", "wayland.Native", "o.resource.send_event($opcode, [${std.text.join(values, ", ")}])"),
+        .Server => ("send_${m.name}", "wayland.Native", "o.resource.$function_called[${std.text.join(values, ", ")}])"),
     }
     push_doc(mut out, "", "${i.name}.${m.name}", m.description, m.since, m.deprecated_since)
     // A client gets new objects as results.
@@ -262,6 +267,15 @@ priv fn Bindings.sent_value(b: Bindings, a: Arg, name: str) -> str {
     }
 }
 
+/// The word for an argument that this side sends, if it is a number or an object.
+priv fn Bindings.sent_word(b: Bindings, a: Arg, name: str) -> str {
+    if a.kind is .Int | .Uint { return "$name.to_u64()" }
+    if a.kind is .Fixed { return "$name.raw.to_u64()" }
+    let at = if a.interface.is_some() || a.kind is .NewId { "${b.field()}.at" } else { "at" }
+    let object = if name == "object" { "given" } else { "object" }
+    if a.is_nullable { "if $name is .Some($object) { $object.$at } else { 0 }" } else { "$name.$at" }
+}
+
 /// Adds the enum of messages that can arrive for an object, and the function that recognizes them.
 priv fn Bindings.push_receiver(b: Bindings, mut out: str, i: Interface, messages: Vec<Message>) {
     let (name, message, kind, about) = match b.side {
@@ -285,8 +299,11 @@ priv fn Bindings.push_receiver(b: Bindings, mut out: str, i: Interface, messages
     }
     out.push("}\n\n")
 
+    let id = "${short_name(i.name)}_interface".ascii_upper_str()
+    out.push("/// What the messages of a `${i.name}` have as their interface.\n")
+    out.push("pub const $id: wayland.InterfaceId = wayland.InterfaceId.of(\"${i.name}\")\n\n")
     out.push("/// The $kind, if it is for a `${i.name}`.\n")
-    out.push("pub fn $name.of(m: $message) -> Option<$name> {\n    if m.interface != \"${i.name}\" { return .None }\n    match m.opcode {\n")
+    out.push("pub fn $name.of(m: $message) -> Option<$name> {\n    if m.interface != $id { return .None }\n    match m.opcode {\n")
     for n in 0..messages.len() {
         let m = messages[n]
         out.push("        $n => .Some(.${camel_case(m.name)}")
@@ -296,7 +313,7 @@ priv fn Bindings.push_receiver(b: Bindings, mut out: str, i: Interface, messages
             let at: u64 = 0
             for a in m.args {
                 if a.is_any_new_id() { at += 2 }
-                fields.push("${value_name(a.name)}: ${b.received_value(a, "m.args[$at]")}")
+                fields.push("${value_name(a.name)}: ${b.received_value(a, at)}")
                 at += 1
             }
             out.push(" { ${std.text.join(fields, ", ")} }")
@@ -317,25 +334,25 @@ priv fn Bindings.received_type(b: Bindings, a: Arg) -> str {
     if a.is_nullable || a.kind is .Object && b.side is .Client { "Option<$t>" } else { t }
 }
 
-/// The expression for an argument that arrives as `value`.
-priv fn Bindings.received_value(b: Bindings, a: Arg, value: str) -> str {
+/// The expression for the argument that arrives as number `at`.
+priv fn Bindings.received_value(b: Bindings, a: Arg, at: u64) -> str {
     let optional = a.is_nullable || a.kind is .Object && b.side is .Client
     match a.kind {
-        .Int => "$value.int()",
-        .Uint => "$value.uint()",
-        .Fixed => "$value.fixed()",
-        .Fd => "$value.fd()",
-        .Array => "$value.bytes()",
-        .String => if optional { "$value.text()" } else { "$value.text() ?? \"\"" },
+        .Int => "m.args.int($at)",
+        .Uint => "m.args.uint($at)",
+        .Fixed => "m.args.fixed($at)",
+        .Fd => "m.args.fd($at)",
+        .Array => "m.args.bytes($at)",
+        .String => if optional { "m.args.text($at)" } else { "m.args.text($at) ?? \"\"" },
         .Object | .NewId => {
-            let handle = "${b.handle()} { at: $value.address() }"
+            let handle = "${b.handle()} { at: m.args.address($at) }"
             if a.interface is .Some(name) {
                 let t = b.type_of(name)
-                if optional { "$t.from_address($value.address())" } else { "$t { ${b.field()}: $handle }" }
+                if optional { "$t.from_address(m.args.address($at))" } else { "$t { ${b.field()}: $handle }" }
             } else if a.kind is .NewId {
-                "$value.address().to_u32()"
+                "m.args.address($at).to_u32()"
             } else if optional {
-                "if $value.address() == 0 { .None } else { .Some($handle) }"
+                "if m.args.address($at) == 0 { .None } else { .Some($handle) }"
             } else {
                 handle
             }

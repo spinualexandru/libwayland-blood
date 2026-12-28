@@ -28,32 +28,199 @@ pub fn Value.fd(v: Value) -> i32 requires v is .Fd { if v is .Fd(fd) { fd } else
 /// The address in an `Object` or a `NewId`.
 pub fn Value.address(v: Value) -> u64 requires v is .Object | .NewId { match v { .Object(at) | .NewId(at) => at, _ => 0 } }
 
-/// The arguments of a message that has arrived, copied out of it. From here on its descriptors are
-/// the caller's to close.
-pub fn Closure.values(c: Closure) -> Vec<Value> needs { std.Unsafe, C } {
-    let values: Vec<Value> = []
-    let s = c.signature()
-    for i in 0..s.count {
-        let slot = c.arg(i)
-        values.push(match s.types[i] {
-            .Int => .Int(slot.int()),
-            .Uint => .Uint(slot.word()),
-            .Fixed => .Fixed(Fixed { raw: slot.int() }),
-            .String => .Text(c_text(slot.address())),
-            .Object | .End => .Object(slot.address()),
-            .NewId => .NewId(slot.address()),
-            .Array => .Array(Array { at: slot.address() }.bytes()),
-            .Fd => .Fd(slot.int()),
-        })
-    }
-    c.forget_fds()
-    values
+/// Which interface an object has, as a number that is made of the interface's name. Two of these compare
+/// in one step, and the scanner's code compares them for every message.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct InterfaceId { pub number: u64 }
+
+/// The start and the factor of the hash FNV-1a.
+priv const HASH_START: u64 = 0xcbf2_9ce4_8422_2325
+priv const HASH_FACTOR: u64 = 0x100_0000_01b3
+
+/// The number of the interface with this name. As a constant it costs nothing.
+pub fn InterfaceId.of(name: str) -> InterfaceId {
+    let number = HASH_START
+    for i in 0..name.len() { number = (number ^ name.byte(i).to_u64()).wrapping_mul(HASH_FACTOR) }
+    InterfaceId { number }
 }
 
-/// Closes the descriptors among the values.
-pub fn close_fds(values: [Value]) needs { C } {
-    for value in values {
-        if value is .Fd(fd) { let _ = C.close(fd) }
+/// The interface's number, which takes a step for each letter of the name.
+pub fn Interface.id(i: Interface) -> InterfaceId needs { std.Unsafe } {
+    let name = sound(i.name())
+    let number = HASH_START
+    let at: u64 = 0
+    loop {
+        let letter: u8 = load(name, at)
+        if letter == 0 { break InterfaceId { number } }
+        number = (number ^ letter.to_u64()).wrapping_mul(HASH_FACTOR)
+        at = at.wrapping_add(1)
+    }
+}
+
+/// The arguments of a message that has arrived, copied out of it. The enums that the scanner writes have
+/// them as fields. This is for messages that a program has no such enum for.
+pub struct Args {
+    count: u64
+    /// Three bits for the kind of each.
+    kinds: u64
+    /// Numbers, descriptors and the addresses of objects. For a string or an array this is where its
+    /// contents begin in `contents` and, in the upper half, how long they are.
+    words: [u64; 8]
+    /// The words of all arguments if there are more than eight, which is rare, and then what is in the
+    /// strings and arrays.
+    contents: std.bytes.Bytes
+}
+
+/// How many words an [[Args]] has room for without `contents`.
+priv const FEW: u64 = 8
+
+priv const INT: u64 = 0
+priv const UINT: u64 = 1
+priv const FIXED: u64 = 2
+priv const TEXT: u64 = 3
+priv const OBJECT: u64 = 4
+priv const NEW_ID: u64 = 5
+priv const ARRAY: u64 = 6
+priv const FD: u64 = 7
+/// The word of a string that is null.
+priv const NO_TEXT: u64 = 0xffff_ffff_ffff_ffff
+
+/// No arguments.
+@inline(always)
+pub fn Args.none() -> Args { Args { count: 0, kinds: 0, words: [0; 8], contents: std.bytes.Bytes.new() } }
+
+/// Makes `a` the arguments of a message in the [[Argument]] slots at `from`.
+@inline(always)
+pub fn Args.fill(mut a: Args, message: Message, from: u64) needs { std.Unsafe, C } {
+    let signature = sound(message.signature())
+    let slots = sound(from)
+    if a.contents.len() > 0 { a.contents.clear() }
+    let count: u64 = 0
+    let kinds: u64 = 0
+    let at: u64 = 0
+    loop {
+        let letter: u8 = load(signature, at)
+        at = at.wrapping_add(1)
+        let kind = match letter {
+            'i' => INT
+            'u' => UINT
+            'f' => FIXED
+            's' => TEXT
+            'o' => OBJECT
+            'n' => NEW_ID
+            'a' => ARRAY
+            'h' => FD
+            0 => break
+            _ => continue
+        }
+        if count == FEW {
+            a.fill_many(message, from)
+            return
+        }
+        let word: u64 = load(slots, count * ARGUMENT_SIZE)
+        if kind == TEXT || kind == ARRAY { word = add_contents(mut a.contents, kind, word) }
+        a.words[count] = word
+        kinds |= kind << count * 3
+        count += 1
+    }
+    a.count = count
+    a.kinds = kinds
+}
+
+/// [[Args.fill]] for a message with more arguments than `words` has room for.
+@cold
+priv fn Args.fill_many(mut a: Args, message: Message, from: u64) needs { std.Unsafe, C } {
+    let s = message.decode_signature()
+    a.count = s.count
+    a.kinds = 0
+    a.contents.clear()
+    a.contents.resize(s.count * 8, 0)
+    for i in 0..s.count {
+        let kind = match s.types[i] {
+            .Int | .End => INT
+            .Uint => UINT
+            .Fixed => FIXED
+            .String => TEXT
+            .Object => OBJECT
+            .NewId => NEW_ID
+            .Array => ARRAY
+            .Fd => FD
+        }
+        let word: u64 = load(from, i * ARGUMENT_SIZE)
+        if kind == TEXT || kind == ARRAY { word = add_contents(mut a.contents, kind, word) }
+        a.contents.put_u64_le(i * 8, word)
+        a.kinds |= kind << i * 3
+    }
+}
+
+@inline(always)
+priv fn Args.word(a: Args, i: u64) -> u64 {
+    if a.count <= FEW { a.words[i] } else { std.bytes.load_u64_le(a.contents.view_of(), i * 8) }
+}
+
+/// Adds a C string or a `struct wl_array` to the contents, and returns the word for it.
+@inline(never)
+priv fn add_contents(mut contents: std.bytes.Bytes, kind: u64, at: u64) -> u64 needs { std.Unsafe, C } {
+    if at == 0 { return NO_TEXT }
+    let from = at
+    let len: u64 = 0
+    if kind == TEXT {
+        len = C.strlen(at)
+    } else {
+        from = Array { at }.data()
+        len = Array { at }.size()
+    }
+    let start = contents.len()
+    if len > 0 {
+        contents.resize(start + len, 0)
+        let _ = C.copy_out(mut contents.slice_mut(start, start + len), from, len)
+    }
+    start | len << 32
+}
+
+/// How many arguments there are.
+@inline(always) pub fn Args.len(a: Args) -> u64 { a.count }
+
+@inline(always) priv fn Args.has(a: Args, i: u64, kind: u64) -> bool { i < a.count && a.kinds >> i * 3 & 7 == kind }
+
+/// What argument `i` is. These functions trap if it is of another kind.
+@inline(always) pub fn Args.int(a: Args, i: u64) -> i32 requires a.has(i, INT) { a.word(i).to_i32() }
+@inline(always) pub fn Args.uint(a: Args, i: u64) -> u32 requires a.has(i, UINT) { a.word(i).to_u32() }
+@inline(always) pub fn Args.fixed(a: Args, i: u64) -> Fixed requires a.has(i, FIXED) { Fixed { raw: a.word(i).to_i32() } }
+/// A descriptor, which the receiver has to close.
+@inline(always) pub fn Args.fd(a: Args, i: u64) -> i32 requires a.has(i, FD) { a.word(i).to_i32() }
+/// The address of an object or a new object, or 0 for none.
+@inline(always) pub fn Args.address(a: Args, i: u64) -> u64 requires a.has(i, OBJECT) || a.has(i, NEW_ID) { a.word(i) }
+/// A string, or nothing where the protocol allows that.
+pub fn Args.text(a: Args, i: u64) -> Option<str> requires a.has(i, TEXT) {
+    if a.word(i) == NO_TEXT { .None } else { .Some(std.text.from_utf8_lossy(a.contents_of(i))) }
+}
+pub fn Args.bytes(a: Args, i: u64) -> Vec<u8> requires a.has(i, ARRAY) { a.contents_of(i).to_vec() }
+
+priv fn Args.contents_of(a: Args, i: u64) -> [u8] {
+    let start = a.word(i) & 0xffff_ffff
+    a.contents.view_range(start, start + (a.word(i) >> 32))
+}
+
+/// Argument `i` as a value of its own.
+pub fn Args.value(a: Args, i: u64) -> Value requires i < a.len() {
+    match a.kinds >> i * 3 & 7 {
+        0 => .Int(a.int(i)),
+        1 => .Uint(a.uint(i)),
+        2 => .Fixed(a.fixed(i)),
+        3 => .Text(a.text(i)),
+        4 => .Object(a.address(i)),
+        5 => .NewId(a.address(i)),
+        6 => .Array(a.bytes(i)),
+        _ => .Fd(a.fd(i)),
+    }
+}
+
+/// Closes the descriptors among the arguments.
+pub fn Args.close_fds(a: Args) needs { C } {
+    for i in 0..a.len() {
+        if a.has(i, FD) { let _ = C.close(a.fd(i)) }
     }
 }
 

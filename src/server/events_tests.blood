@@ -73,7 +73,7 @@ test "a client finds a global, binds it, and hears when it goes" {
             assert p.arrives() is .None
 
             let event = p.answer().get()?
-            assert event.proxy == registry.proxy && event.interface == "wl_registry"
+            assert event.proxy == registry.proxy && event.interface == wayland.client.REGISTRY_INTERFACE
             assert wayland.client.RegistryEvent.of(event) is .Some(.Global { name, interface, version }) && interface == "wl_compositor" && version == 6 && name == g.name(p.client)
             let event = p.answer().get()?
             assert event.proxy == done.proxy
@@ -106,7 +106,7 @@ test "requests arrive one by one, with the objects they make" {
             surface.attach(.None, 5, -6)
 
             let r = p.request()?
-            assert r.resource == resource && r.interface == "wl_compositor"
+            assert r.resource == resource && r.interface == COMPOSITOR_INTERFACE
             assert CompositorRequest.of(r) is .Some(.CreateSurface { id }) && id.resource.id() == surface.proxy.id() && id.resource.version() == 6 && id.resource.client() == p.client
             let .Some(.CreateRegion { id: its_area }) = CompositorRequest.of(p.request()?) else { fail std.NotFound {} }
             assert RegionRequest.of(p.request()?) is .Some(.Add { x, y, width, height }) && x == -1 && y == 2 && width == 3 && height == 4

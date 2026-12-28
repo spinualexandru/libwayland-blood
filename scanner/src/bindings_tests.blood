@@ -72,16 +72,20 @@ test "a client gets functions for requests and an enum of events" {
             ToyBox { proxy: registry.bind(name, ToyBox.interface(), version) }
         }
 
+        priv const TOY_BOX_GET_TOY_SHAPE: wayland.Shape = wayland.Shape.of("n?o")
+
         /// `toy_box.get_toy`: take one out
         ///
         /// - `seat`: who plays
         pub fn ToyBox.get_toy(o: ToyBox, seat: Option<wayland.client.Seat>) -> Toy needs { std.Unsafe, wayland.C } {
-            Toy { proxy: o.proxy.send_request(0, [.NewId(0), .Object(if seat is .Some(object) { object.proxy.at } else { 0 })]) }
+            Toy { proxy: o.proxy.send_words(0, TOY_BOX_GET_TOY_SHAPE, [0, if seat is .Some(object) { object.proxy.at } else { 0 }]) }
         }
+
+        priv const TOY_BOX_DESTROY_SHAPE: wayland.Shape = wayland.Shape.of("")
 
         /// `toy_box.destroy`
         pub fn ToyBox.destroy(o: ToyBox) needs { std.Unsafe, wayland.C } {
-            let _ = o.proxy.send_request(1, [], wayland.client.MARSHAL_DESTROY)
+            let _ = o.proxy.send_words(1, TOY_BOX_DESTROY_SHAPE, [], wayland.client.MARSHAL_DESTROY)
         }
 
         /// What the server says about a `toy_box`.
@@ -94,11 +98,14 @@ test "a client gets functions for requests and an enum of events" {
             Emptied
         }
 
+        /// What the messages of a `toy_box` have as their interface.
+        pub const TOY_BOX_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("toy_box")
+
         /// The event, if it is for a `toy_box`.
         pub fn ToyBoxEvent.of(m: wayland.client.Event) -> Option<ToyBoxEvent> {
-            if m.interface != "toy_box" { return .None }
+            if m.interface != TOY_BOX_INTERFACE { return .None }
             match m.opcode {
-                0 => .Some(.Added { toy: Toy.from_address(m.args[0].address()), label: m.args[1].text() }),
+                0 => .Some(.Added { toy: Toy.from_address(m.args.address(0)), label: m.args.text(1) }),
                 1 => .Some(.Emptied),
                 _ => .None,
             }
@@ -191,7 +198,7 @@ test "a server gets functions for events and an enum of requests" {
 
         """
         """
-                0 => .Some(.GetToy { id: Toy { resource: wayland.server.Resource { at: m.args[0].address() } }, seat: wayland.server.Seat.from_address(m.args[1].address()) }),
+                0 => .Some(.GetToy { id: Toy { resource: wayland.server.Resource { at: m.args.address(0) } }, seat: wayland.server.Seat.from_address(m.args.address(1)) }),
                 1 => .Some(.Destroy),
 
         """
@@ -224,12 +231,12 @@ test "names that mean something in Blood still work" {
     let client = bindings_with("i", body, .Client)?
     assert client.contains("""
         pub fn I.copy_(o: I, o_: i32, r#region: Option<I>) needs { std.Unsafe, wayland.C } {
-            let _ = o.proxy.send_request(0, [.Int(o_), .Object(if r#region is .Some(object) { object.proxy.at } else { 0 })])
+            let _ = o.proxy.send_words(0, I_COPY_SHAPE, [o_.to_u64(), if r#region is .Some(object) { object.proxy.at } else { 0 }])
         }
         """)
-    assert client.contains("pub fn I.r#move(o: I, object: Option<I>)") && client.contains(".Object(if object is .Some(given) { given.proxy.at } else { 0 })")
+    assert client.contains("pub fn I.r#move(o: I, object: Option<I>)") && client.contains("[if object is .Some(given) { given.proxy.at } else { 0 }]")
     assert client.contains("pub fn I.bind_(o: I)") && client.contains("pub fn I.bind(registry: ")
-    assert client.contains("    Self_ { r#fn: u32 }\n") && client.contains("0 => .Some(.Self_ { r#fn: m.args[0].uint() }),")
+    assert client.contains("    Self_ { r#fn: u32 }\n") && client.contains("0 => .Some(.Self_ { r#fn: m.args.uint(0) }),")
     assert bindings_with("i", body, .Server)?.contains("pub fn I.send_self(o: I, r#fn: u32)")
 }
 
@@ -241,7 +248,7 @@ test "a request can make an object of any interface" {
         }
         """)
     // The name and the version of the interface come before the number of the object.
-    assert bindings_with("wl_registry", body, .Server)?.contains("0 => .Some(.Bind { name: m.args[0].uint(), id: m.args[3].address().to_u32() }),")
+    assert bindings_with("wl_registry", body, .Server)?.contains("0 => .Some(.Bind { name: m.args.uint(0), id: m.args.address(3).to_u32() }),")
 }
 
 test "the library has the display already" {
@@ -249,7 +256,7 @@ test "the library has the display already" {
     let client = bindings_with("wl_display", body, .Client)?
     assert client.contains("""
         pub fn Display.sync(o: Display) -> wayland.client.Callback needs { std.Unsafe, wayland.C } {
-            wayland.client.Callback { proxy: o.proxy().send_request(0, [.NewId(0)]) }
+            wayland.client.Callback { proxy: o.proxy().send_words(0, DISPLAY_SYNC_SHAPE, [0]) }
         }
         """)
     let server = bindings_with("wl_display", body, .Server)?

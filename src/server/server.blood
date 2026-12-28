@@ -121,7 +121,7 @@ priv const TEXT_SIZE: u64 = 128
 @repr(transparent)
 pub struct Resource { pub at: u64 }
 
-priv const RESOURCE_SIZE: u64 = 128
+priv const RESOURCE_SIZE: u64 = 136
 
 @inline(always) pub fn Resource.is_null(r: Resource) -> bool { r.at == 0 }
 @inline(always) priv fn Resource.object(r: Resource) -> wayland.Object { wayland.Object { at: r.at } }
@@ -143,6 +143,17 @@ priv const RESOURCE_SIZE: u64 = 128
 @inline(always) pub fn Resource.version(r: Resource) -> i32 needs { std.Unsafe } { wayland.load(r.at, 80) }
 @inline(always) priv fn Resource.dispatcher(r: Resource) -> u64 needs { std.Unsafe } { wayland.load(r.at, 88) }
 @inline(always) priv fn Resource.destroy_signal(r: Resource) -> PrivSignal { PrivSignal { at: r.at + 96 } }
+
+/// The number of the interface of a resource that the library made. The resource keeps it, once someone
+/// has asked.
+@inline(always)
+priv fn Resource.interface_id(r: Resource) -> wayland.InterfaceId needs { std.Unsafe } {
+    let known: wayland.InterfaceId = wayland.load(r.at, 128)
+    if known.number != 0 { return known }
+    let id = r.interface().id()
+    wayland.store(r.at, 128, id)
+    id
+}
 
 /// Whether the program made the resource itself, before resources were opaque. Such a one ends after
 /// its version, so the fields behind that must not be touched.
@@ -229,6 +240,21 @@ priv fn Resource.send(r: Resource, opcode: u32, args: u64, flush: bool) needs { 
     let client = r.client()
     if client.has_failed() { return }
     let message = r.interface().event(opcode)
+    if !client.display().is_watched() && client.connection().post(r.object(), opcode, message, args, client.at) {
+        if flush { client.connection().set_want_flush(true) }
+        return
+    }
+    r.send_closure(opcode, message, args, flush)
+}
+
+/// Whether someone wants to see every message.
+@inline(always)
+priv fn Display.is_watched(d: Display) -> bool needs { std.Unsafe, wayland.C } { tracing() || !d.loggers().is_empty() }
+
+/// Writes an event to the client's buffer the long way.
+@inline(never)
+priv fn Resource.send_closure(r: Resource, opcode: u32, message: wayland.Message, args: u64, flush: bool) needs { wayland.Native } {
+    let client = r.client()
     let signature = message.decode_signature()
     if !r.owns_objects(message, signature, args) { return client.fail() }
     let c = wayland.Closure.marshal(r.object(), opcode, args, message, signature)
@@ -285,6 +311,30 @@ pub fn Resource.send_event(r: Resource, opcode: u32, args: [wayland.Value]) need
         let _ = wayland.C.copy_words(to, words, words.len() * wayland.ARGUMENT_SIZE)
         r.post_event(opcode, to)
     }
+}
+
+/// Sends event `opcode`, whose arguments are all numbers and objects. `args` has a word for each: a
+/// number with `.to_u64()`, or the address of a resource, or 0 for none. `shape` tells which is which.
+///
+/// The scanner writes a function around this for every such event. The shape is a constant there, so
+/// that hardly more is left of this than a store for each word.
+@inline(always)
+pub fn Resource.send_words(r: Resource, opcode: u32, shape: wayland.Shape, args: [u64]) needs { wayland.Native } {
+    let c = r.client()
+    if c.has_failed() { return }
+    if !c.display().is_watched() && c.connection().post_words(r.object(), opcode, shape, args, 0, c.at) {
+        c.connection().set_want_flush(true)
+    } else {
+        r.send_words_slowly(opcode, args)
+    }
+}
+
+/// [[Resource.send_words]] when there is no room for the message or someone wants to see it.
+@cold
+priv fn Resource.send_words_slowly(r: Resource, opcode: u32, args: [u64]) needs { wayland.Native } {
+    let slots = r.client().words()
+    let _ = wayland.C.copy_words(slots, args, args.len() * wayland.ARGUMENT_SIZE)
+    r.send_closure(opcode, r.interface().event(opcode), slots, true)
 }
 
 /// Tells the client that the server has no memory for its request, and disconnects it.
@@ -354,9 +404,65 @@ priv fn Client.serve(c: Client, mask: u32) needs { wayland.Native } {
         let waiting = c.connection().read()
         if waiting == 0 || waiting < 0 && wayland.errno() != wayland.EAGAIN { return c.drop(c"failed to read client connection") }
         if c.display().has_events() { return c.await_turn() }
-        while c.take_request() is .Some(request) { request.handle() }
+        c.handle_requests()
     }
     if c.has_failed() { c.drop(c"error in client communication") }
+}
+
+/// Handles all the requests in the client's buffer. On its own, so that the compiler sees a loop that
+/// runs often, not one behind a row of conditions.
+@inline(never)
+priv fn Client.handle_requests(c: Client) needs { wayland.Native } {
+    loop {
+        if c.handle_plain_request() { continue }
+        let .Some(request) = c.take_request() else { break }
+        request.handle()
+    }
+}
+
+/// Calls the C handler for the next request in the client's buffer. False means that nothing has
+/// happened: there is no whole request, or something about it is unusual or wrong, which
+/// [[Client.take_request]] finds out.
+@inline(always)
+priv fn Client.handle_plain_request(c: Client) -> bool needs { wayland.Native } {
+    if c.has_failed() { return wayland.rarely(false) }
+    let connection = c.connection()
+    let m = connection.incoming()
+    if m.size == 0 { return wayland.rarely(false) }
+
+    let entry = c.objects().word(m.id)
+    // Neither a free id nor a legacy object.
+    if entry == 0 || entry & 3 != 0 { return wayland.rarely(false) }
+    let r = Resource { at: entry }
+    if r.dispatcher() != 0 || m.opcode >= r.interface().method_count().to_u32() { return wayland.rarely(false) }
+    let message = r.interface().method(m.opcode)
+    // Only messages that came after version 1 have a number in front.
+    if wayland.load<u8>(message.signature(), 0) <= '9' && r.version() > 0 && r.version() < message.since() { return wayland.rarely(false) }
+    let implementation = r.object().implementation()
+    if implementation == 0 || c.display().is_watched() { return wayland.rarely(false) }
+    let handler: u64 = wayland.load(implementation, m.opcode.to_u64() * 8)
+    if handler == 0 { return wayland.rarely(false) }
+
+    let args = c.words()
+    let shape = message.shape()
+    if !shape.is_plain { return c.handle_with_contents(m, r, message, handler) }
+    if !shape.unpack(c.objects(), message, m.at, m.size, args, false) { return wayland.rarely(false) }
+    connection.drop_incoming(m.size, 0)
+    // The handler may destroy the resource, so nothing here uses it afterwards.
+    wayland.call_words(handler, c.at, r.at, args, shape.count.to_u64())
+    true
+}
+
+/// [[Client.handle_plain_request]] for a request with strings, arrays or descriptors.
+@inline(never)
+priv fn Client.handle_with_contents(c: Client, m: wayland.Incoming, r: Resource, message: wayland.Message, handler: u64) -> bool needs { wayland.Native } {
+    let found = c.connection().unpack(c.objects(), message, m.at, m.size, c.words(), 0, false)
+    if !found.good { return false }
+    c.connection().drop_incoming(m.size, found.fd_count)
+    // The descriptors are the handler's.
+    wayland.call_words(handler, c.at, r.at, c.words(), found.count)
+    if found.memory != 0 { wayland.C.free(found.memory) }
+    true
 }
 
 /// A request that has arrived whole, with the objects it is about.
@@ -371,6 +477,7 @@ priv struct Arrived {
 
 /// The next request in the client's buffer. There is none while part of it is missing, or once the
 /// client did something wrong.
+@inline(never)
 priv fn Client.take_request(c: Client) -> Option<Arrived> needs { wayland.Native } {
     let waiting = c.connection().pending_input().to_u64()
     if c.has_failed() || waiting < 8 { return .None }
@@ -1066,14 +1173,17 @@ pub enum Event {
 /// [[Resource.destroy]].
 pub struct Request {
     pub resource: Resource
-    /// The name of the resource's interface.
-    pub interface: str
+    /// Which interface the resource has. [[wayland.InterfaceId.of]] makes this of a name.
+    pub interface: wayland.InterfaceId
     pub opcode: u32
-    pub args: Vec<wayland.Value>
+    pub args: wayland.Args
 }
 
 /// Closes the descriptors in a request that the program does not handle.
-pub fn Request.close_fds(r: Request) needs { wayland.C } { wayland.close_fds(r.args) }
+pub fn Request.close_fds(r: Request) needs { wayland.C } { r.args.close_fds() }
+
+/// A request with nothing in it, for [[Display.read_event]].
+pub fn Request.none() -> Request { Request { resource: Resource { at: 0 }, interface: wayland.InterfaceId { number: 0 }, opcode: 0, args: wayland.Args.none() } }
 
 /// Sends what clients should get and waits for something to happen, for up to `timeout`
 /// milliseconds, or for as long as it takes if that is negative. This is for programs without C
@@ -1081,6 +1191,33 @@ pub fn Request.close_fds(r: Request) needs { wayland.C } { wayland.close_fds(r.a
 ///
 /// Nothing comes back when time ran out, or after [[Display.terminate]].
 pub fn Display.next_event(d: Display, timeout: i32 = -1) -> Option<Event> needs { wayland.Native } {
+    let request = Request.none()
+    match d.read_event(mut request, timeout) {
+        .Nothing => .None,
+        .Requested => .Some(.Requested { request: move request }),
+        .Connected { client } => .Some(.Connected { client }),
+        .Bound { global, resource } => .Some(.Bound { global, resource }),
+        .Disconnected { client } => .Some(.Disconnected { client }),
+        .Ready { source, mask } => .Some(.Ready { source, mask }),
+    }
+}
+
+/// An [[Event]] without the request in it.
+@derive(Copy)
+pub enum Report {
+    /// Time ran out, or someone called [[Display.terminate]].
+    Nothing
+    Connected { client: Client }
+    Bound { global: Global, resource: Resource }
+    /// The request is where the caller has room for it.
+    Requested
+    Disconnected { client: Client }
+    Ready { source: EventSource, mask: u32 }
+}
+
+/// [[Display.next_event]] for a loop that has to be fast: it puts a request into `request`, which can be
+/// the same one every time, and nothing gets copied.
+pub fn Display.read_event(d: Display, mut request: Request, timeout: i32 = -1) -> Report needs { wayland.Native } {
     d.set_has_events()
     if !d.leaving().is_null() { d.leaving().destroy() }
     let deadline = wayland.Timespec { sec: 0, nsec: 0 }
@@ -1088,73 +1225,144 @@ pub fn Display.next_event(d: Display, timeout: i32 = -1) -> Option<Event> needs 
     let left = timeout
     let waited = false
     loop {
-        if d.client_event() is .Some(event) { break .Some(event) }
-        if d.event_loop().take_ready() is .Some(ready) { break .Some(.Ready { source: ready.0, mask: ready.1 }) }
+        let report = d.client_event(mut request)
+        if !(report is .Nothing) { break report }
+        if d.event_loop().take_ready() is .Some(ready) { break .Ready { source: ready.0, mask: ready.1 } }
         d.flush_clients()
         // That may have found lost clients.
         if !d.waiting().is_empty() { continue }
         if d.is_stopped() || waited && left == 0 {
             d.set_stopped(false)
-            break .None
+            break .Nothing
         }
-        if !d.event_loop().dispatch(left) { break .None }
+        if !d.event_loop().dispatch(left) { break .Nothing }
         waited = true
         if timeout > 0 { left = std.num.max(deadline.ms_since(wayland.Timespec.now(wayland.CLOCK_MONOTONIC)), 0).to_i32() }
     }
 }
 
-/// The first thing that a client has to report. C handlers deal with what is theirs.
-priv fn Display.client_event(d: Display) -> Option<Event> needs { wayland.Native } {
+/// The first thing that a client has to report. If that is a request, it is in `request` then. C
+/// handlers deal with what is theirs.
+priv fn Display.client_event(d: Display, mut request: Request) -> Report needs { wayland.Native } {
     while !d.waiting().is_empty() {
         let c = Client { at: d.waiting().next().at - 384 }
         if c.is_new() {
             c.set_new(false)
-            return .Some(.Connected { client: c })
+            return .Connected { client: c }
         }
         if !c.is_gone() {
-            if c.take_request() is .Some(request) {
-                if request.event() is .Some(event) { return .Some(event) }
-                continue
+            if c.take_plain_request(mut request) { return .Requested }
+            if c.take_request() is .Some(arrived) {
+                let report = arrived.report(mut request)
+                if report is .Nothing { continue }
+                return report
             }
             if c.has_failed() { c.drop(c"error in client communication") }
         }
         c.rest()
         if c.is_gone() {
             d.set_leaving(c)
-            return .Some(.Disconnected { client: c })
+            return .Disconnected { client: c }
         }
     }
-    .None
+    .Nothing
+}
+
+/// Moves the next request in the client's buffer into `request`, if there is nothing unusual about it and
+/// the program has to deal with it. Otherwise nothing has happened, and [[Client.take_request]] finds out
+/// what it is.
+@inline(always)
+priv fn Client.take_plain_request(c: Client, mut request: Request) -> bool needs { wayland.Native } {
+    if c.has_failed() { return wayland.rarely(false) }
+    let m = c.connection().incoming()
+    if m.size == 0 { return wayland.rarely(false) }
+    let entry = c.objects().word(m.id)
+    // Neither a free id nor a legacy object.
+    if entry == 0 || entry & 3 != 0 { return wayland.rarely(false) }
+    let r = Resource { at: entry }
+    if r.dispatcher() != 0 || r.object().implementation() != 0 || m.opcode >= r.interface().method_count().to_u32() { return wayland.rarely(false) }
+    let message = r.interface().method(m.opcode)
+    // Only messages that came after version 1 have a number in front.
+    if wayland.load<u8>(message.signature(), 0) <= '9' && r.version() > 0 && r.version() < message.since() { return wayland.rarely(false) }
+    if c.display().is_watched() { return wayland.rarely(false) }
+
+    let words = c.words()
+    let shape = message.shape()
+    request.resource = r
+    request.interface = r.interface_id()
+    request.opcode = m.opcode
+    if !shape.is_plain { return c.take_with_contents(m, message, mut request) }
+    if !shape.unpack(c.objects(), message, m.at, m.size, words, false) { return wayland.rarely(false) }
+    c.connection().drop_incoming(m.size, 0)
+    if shape.new_ids != 0 && !r.create_incoming(message, words, shape.new_ids) {
+        r.post_no_memory()
+        return wayland.rarely(false)
+    }
+    request.args.fill(message, words)
+    true
+}
+
+/// [[Client.take_plain_request]] for a request with strings, arrays or descriptors.
+@inline(never)
+priv fn Client.take_with_contents(c: Client, m: wayland.Incoming, message: wayland.Message, mut request: Request) -> bool needs { wayland.Native } {
+    let words = c.words()
+    let found = c.connection().unpack(c.objects(), message, m.at, m.size, words, 0, false)
+    if !found.good { return false }
+    c.connection().drop_incoming(m.size, found.fd_count)
+    let made = found.new_ids == 0 || request.resource.create_incoming(message, words, found.new_ids)
+    request.args.fill(message, words)
+    if found.memory != 0 { wayland.C.free(found.memory) }
+    if !made {
+        request.close_fds()
+        request.resource.post_no_memory()
+    }
+    made
+}
+
+/// Makes resources for the objects that a request creates. Their ids are in those of its arguments that
+/// are in the set `new_ids`. An object of any interface stays an id. False means that it did not work.
+@inline(never)
+priv fn Resource.create_incoming(r: Resource, message: wayland.Message, words: u64, new_ids: u32) -> bool needs { wayland.Native } {
+    let good = true
+    for i in 0..wayland.MAX_ARGS {
+        let interface = if new_ids >> i.to_u32() & 1 == 0 { wayland.NO_INTERFACE } else { message.type_at(i) }
+        if interface == wayland.NO_INTERFACE { continue }
+        let id: u32 = wayland.load(words, i * wayland.ARGUMENT_SIZE)
+        let made = Resource.create(r.client(), interface, r.version(), id)
+        if made.is_null() { good = false }
+        wayland.store(words, i * wayland.ARGUMENT_SIZE, made.at)
+    }
+    good
 }
 
 /// Has the C handler deal with the request. Without one, or if the handler was that for binding
-/// globals, there is something for the program.
-priv fn Arrived.event(a: Arrived) -> Option<Event> needs { wayland.Native } {
+/// globals, there is something for the program. A request for it is in `request` then.
+@inline(never)
+priv fn Arrived.report(a: Arrived, mut request: Request) -> Report needs { wayland.Native } {
     let r = a.resource
     let d = r.client().display()
     if a.legacy || r.dispatcher() != 0 || r.object().implementation() != 0 {
         a.handle()
         let (global, resource) = d.bound()
-        if resource.is_null() { return .None }
+        if resource.is_null() { return .Nothing }
         d.set_bound(Global { at: 0 }, Resource { at: 0 })
-        return .Some(.Bound { global, resource })
+        return .Bound { global, resource }
     }
 
-    let args = a.closure.values()
-    for i in 0..args.len() {
-        let interface = a.closure.message().type_at(i)
-        if args[i] is .NewId(id) && interface != wayland.NO_INTERFACE {
-            args[i] = .NewId(Resource.create(r.client(), interface, r.version(), id.to_u32()).at)
-        }
-    }
+    let message = a.closure.message()
+    let words = a.closure.arg(0).at
+    let made = r.create_incoming(message, words, a.closure.args_of(.NewId))
+    request.resource = r
+    request.interface = r.interface_id()
+    request.opcode = a.opcode
+    request.args.fill(message, words)
+    // They are in `request` now.
+    a.closure.forget_fds()
     a.closure.destroy()
-    if args.any({ arg => arg is .NewId(0) }) {
-        wayland.close_fds(args)
-        r.post_no_memory()
-        return .None
-    }
-    let interface = wayland.c_text(r.interface().name()) ?? ""
-    .Some(.Requested { request: Request { resource: r, interface, opcode: a.opcode, args } })
+    if made { return .Requested }
+    request.close_fds()
+    r.post_no_memory()
+    .Nothing
 }
 
 /// Disconnects every client. Do this before [[Display.destroy]].

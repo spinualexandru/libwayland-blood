@@ -99,6 +99,8 @@ pub fn Registry.send_global(o: Registry, name: u32, interface: str, version: u32
     o.resource.send_event(0, [.Uint(name), .Text(.Some(interface.clone())), .Uint(version)])
 }
 
+priv const REGISTRY_GLOBAL_REMOVE_SHAPE: wayland.Shape = wayland.Shape.of("u")
+
 /// `wl_registry.global_remove`: announce removal of global object
 ///
 /// Notify the client of removed global objects.
@@ -114,7 +116,7 @@ pub fn Registry.send_global(o: Registry, name: u32, interface: str, version: u32
 ///
 /// - `name`: numeric name of the global object
 pub fn Registry.send_global_remove(o: Registry, name: u32) needs { wayland.Native } {
-    o.resource.send_event(1, [.Uint(name)])
+    o.resource.send_words(1, REGISTRY_GLOBAL_REMOVE_SHAPE, [name.to_u64()])
 }
 
 /// What a client wants of a `wl_registry`.
@@ -130,11 +132,14 @@ pub enum RegistryRequest {
     Bind { name: u32, id: u32 }
 }
 
+/// What the messages of a `wl_registry` have as their interface.
+pub const REGISTRY_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_registry")
+
 /// The request, if it is for a `wl_registry`.
 pub fn RegistryRequest.of(m: wayland.server.Request) -> Option<RegistryRequest> {
-    if m.interface != "wl_registry" { return .None }
+    if m.interface != REGISTRY_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.Bind { name: m.args[0].uint(), id: m.args[3].address().to_u32() }),
+        0 => .Some(.Bind { name: m.args.uint(0), id: m.args.address(3).to_u32() }),
         _ => .None,
     }
 }
@@ -161,13 +166,15 @@ pub fn Callback.create(client: wayland.server.Client, version: u32, id: u32 = 0)
     Callback { resource: wayland.server.Resource.create(client, Callback.interface(), version.to_i32(), id) }
 }
 
+priv const CALLBACK_DONE_SHAPE: wayland.Shape = wayland.Shape.of("u")
+
 /// `wl_callback.done`: done event
 ///
 /// Notify the client when the related request is done.
 ///
 /// - `callback_data`: request-specific data for the callback
 pub fn Callback.send_done(o: Callback, callback_data: u32) needs { wayland.Native } {
-    o.resource.send_event(0, [.Uint(callback_data)])
+    o.resource.send_words(0, CALLBACK_DONE_SHAPE, [callback_data.to_u64()])
 }
 
 pub const COMPOSITOR_RELEASE_SINCE_VERSION: u32 = 7
@@ -221,12 +228,15 @@ pub enum CompositorRequest {
     Release
 }
 
+/// What the messages of a `wl_compositor` have as their interface.
+pub const COMPOSITOR_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_compositor")
+
 /// The request, if it is for a `wl_compositor`.
 pub fn CompositorRequest.of(m: wayland.server.Request) -> Option<CompositorRequest> {
-    if m.interface != "wl_compositor" { return .None }
+    if m.interface != COMPOSITOR_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.CreateSurface { id: Surface { resource: wayland.server.Resource { at: m.args[0].address() } } }),
-        1 => .Some(.CreateRegion { id: Region { resource: wayland.server.Resource { at: m.args[0].address() } } }),
+        0 => .Some(.CreateSurface { id: Surface { resource: wayland.server.Resource { at: m.args.address(0) } } }),
+        1 => .Some(.CreateRegion { id: Region { resource: wayland.server.Resource { at: m.args.address(0) } } }),
         2 => .Some(.Release),
         _ => .None,
     }
@@ -321,13 +331,16 @@ pub enum ShmPoolRequest {
     Resize { size: i32 }
 }
 
+/// What the messages of a `wl_shm_pool` have as their interface.
+pub const SHM_POOL_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_shm_pool")
+
 /// The request, if it is for a `wl_shm_pool`.
 pub fn ShmPoolRequest.of(m: wayland.server.Request) -> Option<ShmPoolRequest> {
-    if m.interface != "wl_shm_pool" { return .None }
+    if m.interface != SHM_POOL_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.CreateBuffer { id: Buffer { resource: wayland.server.Resource { at: m.args[0].address() } }, offset: m.args[1].int(), width: m.args[2].int(), height: m.args[3].int(), stride: m.args[4].int(), format: m.args[5].uint() }),
+        0 => .Some(.CreateBuffer { id: Buffer { resource: wayland.server.Resource { at: m.args.address(0) } }, offset: m.args.int(1), width: m.args.int(2), height: m.args.int(3), stride: m.args.int(4), format: m.args.uint(5) }),
         1 => .Some(.Destroy),
-        2 => .Some(.Resize { size: m.args[0].int() }),
+        2 => .Some(.Resize { size: m.args.int(0) }),
         _ => .None,
     }
 }
@@ -691,6 +704,8 @@ pub fn Shm.create_global(display: wayland.server.Display, version: u32) -> wayla
     wayland.server.Global.create(display, Shm.interface(), version.to_i32(), 0, 0)
 }
 
+priv const SHM_FORMAT_SHAPE: wayland.Shape = wayland.Shape.of("u")
+
 /// `wl_shm.format`: pixel format description
 ///
 /// Informs the client about a valid pixel format that
@@ -703,7 +718,7 @@ pub fn Shm.create_global(display: wayland.server.Display, version: u32) -> wayla
 ///
 /// - `format`: buffer pixel format (`SHM_FORMAT_*`)
 pub fn Shm.send_format(o: Shm, format: u32) needs { wayland.Native } {
-    o.resource.send_event(0, [.Uint(format)])
+    o.resource.send_words(0, SHM_FORMAT_SHAPE, [format.to_u64()])
 }
 
 /// What a client wants of a `wl_shm`.
@@ -732,11 +747,14 @@ pub enum ShmRequest {
     Release
 }
 
+/// What the messages of a `wl_shm` have as their interface.
+pub const SHM_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_shm")
+
 /// The request, if it is for a `wl_shm`.
 pub fn ShmRequest.of(m: wayland.server.Request) -> Option<ShmRequest> {
-    if m.interface != "wl_shm" { return .None }
+    if m.interface != SHM_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.CreatePool { id: ShmPool { resource: wayland.server.Resource { at: m.args[0].address() } }, fd: m.args[1].fd(), size: m.args[2].int() }),
+        0 => .Some(.CreatePool { id: ShmPool { resource: wayland.server.Resource { at: m.args.address(0) } }, fd: m.args.fd(1), size: m.args.int(2) }),
         1 => .Some(.Release),
         _ => .None,
     }
@@ -774,6 +792,8 @@ pub fn Buffer.create(client: wayland.server.Client, version: u32, id: u32 = 0) -
     Buffer { resource: wayland.server.Resource.create(client, Buffer.interface(), version.to_i32(), id) }
 }
 
+priv const BUFFER_RELEASE_SHAPE: wayland.Shape = wayland.Shape.of("")
+
 /// `wl_buffer.release`: compositor releases buffer
 ///
 /// Sent when this wl_buffer is no longer used by the compositor.
@@ -791,7 +811,7 @@ pub fn Buffer.create(client: wayland.server.Client, version: u32, id: u32 = 0) -
 /// wl_surface contents, e.g. as a GL texture. This is an important
 /// optimization for GL(ES) compositors with wl_shm clients.
 pub fn Buffer.send_release(o: Buffer) needs { wayland.Native } {
-    o.resource.send_event(0, [])
+    o.resource.send_words(0, BUFFER_RELEASE_SHAPE, [])
 }
 
 /// What a client wants of a `wl_buffer`.
@@ -806,9 +826,12 @@ pub enum BufferRequest {
     Destroy
 }
 
+/// What the messages of a `wl_buffer` have as their interface.
+pub const BUFFER_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_buffer")
+
 /// The request, if it is for a `wl_buffer`.
 pub fn BufferRequest.of(m: wayland.server.Request) -> Option<BufferRequest> {
-    if m.interface != "wl_buffer" { return .None }
+    if m.interface != BUFFER_INTERFACE { return .None }
     match m.opcode {
         0 => .Some(.Destroy),
         _ => .None,
@@ -871,6 +894,8 @@ pub fn DataOffer.send_offer(o: DataOffer, mime_type: str) needs { wayland.Native
     o.resource.send_event(0, [.Text(.Some(mime_type.clone()))])
 }
 
+priv const DATA_OFFER_SOURCE_ACTIONS_SHAPE: wayland.Shape = wayland.Shape.of("u")
+
 /// `wl_data_offer.source_actions`: notify the source-side available actions
 ///
 /// This event indicates the actions offered by the data source. It
@@ -882,8 +907,10 @@ pub fn DataOffer.send_offer(o: DataOffer, mime_type: str) needs { wayland.Native
 ///
 /// - `source_actions`: actions offered by the data source (`DATA_DEVICE_MANAGER_DND_ACTION_*`)
 pub fn DataOffer.send_source_actions(o: DataOffer, source_actions: u32) needs { wayland.Native } {
-    o.resource.send_event(1, [.Uint(source_actions)])
+    o.resource.send_words(1, DATA_OFFER_SOURCE_ACTIONS_SHAPE, [source_actions.to_u64()])
 }
+
+priv const DATA_OFFER_ACTION_SHAPE: wayland.Shape = wayland.Shape.of("u")
 
 /// `wl_data_offer.action`: notify the selected action
 ///
@@ -927,7 +954,7 @@ pub fn DataOffer.send_source_actions(o: DataOffer, source_actions: u32) needs { 
 ///
 /// - `dnd_action`: action selected by the compositor (`DATA_DEVICE_MANAGER_DND_ACTION_*`)
 pub fn DataOffer.send_action(o: DataOffer, dnd_action: u32) needs { wayland.Native } {
-    o.resource.send_event(2, [.Uint(dnd_action)])
+    o.resource.send_words(2, DATA_OFFER_ACTION_SHAPE, [dnd_action.to_u64()])
 }
 
 /// What a client wants of a `wl_data_offer`.
@@ -1037,15 +1064,18 @@ pub enum DataOfferRequest {
     SetActions { dnd_actions: u32, preferred_action: u32 }
 }
 
+/// What the messages of a `wl_data_offer` have as their interface.
+pub const DATA_OFFER_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_data_offer")
+
 /// The request, if it is for a `wl_data_offer`.
 pub fn DataOfferRequest.of(m: wayland.server.Request) -> Option<DataOfferRequest> {
-    if m.interface != "wl_data_offer" { return .None }
+    if m.interface != DATA_OFFER_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.Accept { serial: m.args[0].uint(), mime_type: m.args[1].text() }),
-        1 => .Some(.Receive { mime_type: m.args[0].text() ?? "", fd: m.args[1].fd() }),
+        0 => .Some(.Accept { serial: m.args.uint(0), mime_type: m.args.text(1) }),
+        1 => .Some(.Receive { mime_type: m.args.text(0) ?? "", fd: m.args.fd(1) }),
         2 => .Some(.Destroy),
         3 => .Some(.Finish),
-        4 => .Some(.SetActions { dnd_actions: m.args[0].uint(), preferred_action: m.args[1].uint() }),
+        4 => .Some(.SetActions { dnd_actions: m.args.uint(0), preferred_action: m.args.uint(1) }),
         _ => .None,
     }
 }
@@ -1114,6 +1144,8 @@ pub fn DataSource.send_send(o: DataSource, mime_type: str, fd: i32) needs { wayl
     o.resource.send_event(1, [.Text(.Some(mime_type.clone())), .Fd(fd)])
 }
 
+priv const DATA_SOURCE_CANCELLED_SHAPE: wayland.Shape = wayland.Shape.of("")
+
 /// `wl_data_source.cancelled`: selection was cancelled
 ///
 /// This data source is no longer valid. There are several reasons why
@@ -1137,8 +1169,10 @@ pub fn DataSource.send_send(o: DataSource, mime_type: str, fd: i32) needs { wayl
 /// only be emitted if the data source was replaced by another data
 /// source.
 pub fn DataSource.send_cancelled(o: DataSource) needs { wayland.Native } {
-    o.resource.send_event(2, [])
+    o.resource.send_words(2, DATA_SOURCE_CANCELLED_SHAPE, [])
 }
+
+priv const DATA_SOURCE_DND_DROP_PERFORMED_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `wl_data_source.dnd_drop_performed`: the drag-and-drop operation physically finished
 ///
@@ -1154,8 +1188,10 @@ pub fn DataSource.send_cancelled(o: DataSource) needs { wayland.Native } {
 ///
 /// Since version 3.
 pub fn DataSource.send_dnd_drop_performed(o: DataSource) needs { wayland.Native } {
-    o.resource.send_event(3, [])
+    o.resource.send_words(3, DATA_SOURCE_DND_DROP_PERFORMED_SHAPE, [])
 }
+
+priv const DATA_SOURCE_DND_FINISHED_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `wl_data_source.dnd_finished`: the drag-and-drop operation concluded
 ///
@@ -1168,8 +1204,10 @@ pub fn DataSource.send_dnd_drop_performed(o: DataSource) needs { wayland.Native 
 ///
 /// Since version 3.
 pub fn DataSource.send_dnd_finished(o: DataSource) needs { wayland.Native } {
-    o.resource.send_event(4, [])
+    o.resource.send_words(4, DATA_SOURCE_DND_FINISHED_SHAPE, [])
 }
+
+priv const DATA_SOURCE_ACTION_SHAPE: wayland.Shape = wayland.Shape.of("u")
 
 /// `wl_data_source.action`: notify the selected action
 ///
@@ -1203,7 +1241,7 @@ pub fn DataSource.send_dnd_finished(o: DataSource) needs { wayland.Native } {
 ///
 /// - `dnd_action`: action selected by the compositor (`DATA_DEVICE_MANAGER_DND_ACTION_*`)
 pub fn DataSource.send_action(o: DataSource, dnd_action: u32) needs { wayland.Native } {
-    o.resource.send_event(5, [.Uint(dnd_action)])
+    o.resource.send_words(5, DATA_SOURCE_ACTION_SHAPE, [dnd_action.to_u64()])
 }
 
 /// What a client wants of a `wl_data_source`.
@@ -1242,13 +1280,16 @@ pub enum DataSourceRequest {
     SetActions { dnd_actions: u32 }
 }
 
+/// What the messages of a `wl_data_source` have as their interface.
+pub const DATA_SOURCE_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_data_source")
+
 /// The request, if it is for a `wl_data_source`.
 pub fn DataSourceRequest.of(m: wayland.server.Request) -> Option<DataSourceRequest> {
-    if m.interface != "wl_data_source" { return .None }
+    if m.interface != DATA_SOURCE_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.Offer { mime_type: m.args[0].text() ?? "" }),
+        0 => .Some(.Offer { mime_type: m.args.text(0) ?? "" }),
         1 => .Some(.Destroy),
-        2 => .Some(.SetActions { dnd_actions: m.args[0].uint() }),
+        2 => .Some(.SetActions { dnd_actions: m.args.uint(0) }),
         _ => .None,
     }
 }
@@ -1291,6 +1332,8 @@ pub fn DataDevice.create(client: wayland.server.Client, version: u32, id: u32 = 
     DataDevice { resource: wayland.server.Resource.create(client, DataDevice.interface(), version.to_i32(), id) }
 }
 
+priv const DATA_DEVICE_DATA_OFFER_SHAPE: wayland.Shape = wayland.Shape.of("n")
+
 /// `wl_data_device.data_offer`: introduce a new wl_data_offer
 ///
 /// The data_offer event introduces a new wl_data_offer object,
@@ -1303,8 +1346,10 @@ pub fn DataDevice.create(client: wayland.server.Client, version: u32, id: u32 = 
 ///
 /// - `id`: the new data_offer object
 pub fn DataDevice.send_data_offer(o: DataDevice, id: DataOffer) needs { wayland.Native } {
-    o.resource.send_event(0, [.NewId(id.resource.at)])
+    o.resource.send_words(0, DATA_DEVICE_DATA_OFFER_SHAPE, [id.resource.at])
 }
+
+priv const DATA_DEVICE_ENTER_SHAPE: wayland.Shape = wayland.Shape.of("uoff?o")
 
 /// `wl_data_device.enter`: initiate drag-and-drop session
 ///
@@ -1319,8 +1364,10 @@ pub fn DataDevice.send_data_offer(o: DataDevice, id: DataOffer) needs { wayland.
 /// - `y`: surface-local y coordinate
 /// - `id`: source data_offer object
 pub fn DataDevice.send_enter(o: DataDevice, serial: u32, surface: Surface, x: wayland.Fixed, y: wayland.Fixed, id: Option<DataOffer>) needs { wayland.Native } {
-    o.resource.send_event(1, [.Uint(serial), .Object(surface.resource.at), .Fixed(x), .Fixed(y), .Object(if id is .Some(object) { object.resource.at } else { 0 })])
+    o.resource.send_words(1, DATA_DEVICE_ENTER_SHAPE, [serial.to_u64(), surface.resource.at, x.raw.to_u64(), y.raw.to_u64(), if id is .Some(object) { object.resource.at } else { 0 }])
 }
+
+priv const DATA_DEVICE_LEAVE_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `wl_data_device.leave`: end drag-and-drop session
 ///
@@ -1328,8 +1375,10 @@ pub fn DataDevice.send_enter(o: DataDevice, serial: u32, surface: Surface, x: wa
 /// surface and the session ends.  The client must destroy the
 /// wl_data_offer introduced at enter time at this point.
 pub fn DataDevice.send_leave(o: DataDevice) needs { wayland.Native } {
-    o.resource.send_event(2, [])
+    o.resource.send_words(2, DATA_DEVICE_LEAVE_SHAPE, [])
 }
+
+priv const DATA_DEVICE_MOTION_SHAPE: wayland.Shape = wayland.Shape.of("uff")
 
 /// `wl_data_device.motion`: drag-and-drop session motion
 ///
@@ -1342,8 +1391,10 @@ pub fn DataDevice.send_leave(o: DataDevice) needs { wayland.Native } {
 /// - `x`: surface-local x coordinate
 /// - `y`: surface-local y coordinate
 pub fn DataDevice.send_motion(o: DataDevice, time: u32, x: wayland.Fixed, y: wayland.Fixed) needs { wayland.Native } {
-    o.resource.send_event(3, [.Uint(time), .Fixed(x), .Fixed(y)])
+    o.resource.send_words(3, DATA_DEVICE_MOTION_SHAPE, [time.to_u64(), x.raw.to_u64(), y.raw.to_u64()])
 }
+
+priv const DATA_DEVICE_DROP_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `wl_data_device.drop`: end drag-and-drop session successfully
 ///
@@ -1361,8 +1412,10 @@ pub fn DataDevice.send_motion(o: DataDevice, time: u32, x: wayland.Fixed, y: way
 /// wl_data_offer.set_actions request, or wl_data_offer.destroy in order
 /// to cancel the operation.
 pub fn DataDevice.send_drop(o: DataDevice) needs { wayland.Native } {
-    o.resource.send_event(4, [])
+    o.resource.send_words(4, DATA_DEVICE_DROP_SHAPE, [])
 }
+
+priv const DATA_DEVICE_SELECTION_SHAPE: wayland.Shape = wayland.Shape.of("?o")
 
 /// `wl_data_device.selection`: advertise new selection
 ///
@@ -1381,7 +1434,7 @@ pub fn DataDevice.send_drop(o: DataDevice) needs { wayland.Native } {
 ///
 /// - `id`: selection data_offer object
 pub fn DataDevice.send_selection(o: DataDevice, id: Option<DataOffer>) needs { wayland.Native } {
-    o.resource.send_event(5, [.Object(if id is .Some(object) { object.resource.at } else { 0 })])
+    o.resource.send_words(5, DATA_DEVICE_SELECTION_SHAPE, [if id is .Some(object) { object.resource.at } else { 0 }])
 }
 
 /// What a client wants of a `wl_data_device`.
@@ -1446,12 +1499,15 @@ pub enum DataDeviceRequest {
     Release
 }
 
+/// What the messages of a `wl_data_device` have as their interface.
+pub const DATA_DEVICE_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_data_device")
+
 /// The request, if it is for a `wl_data_device`.
 pub fn DataDeviceRequest.of(m: wayland.server.Request) -> Option<DataDeviceRequest> {
-    if m.interface != "wl_data_device" { return .None }
+    if m.interface != DATA_DEVICE_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.StartDrag { source: DataSource.from_address(m.args[0].address()), origin: Surface { resource: wayland.server.Resource { at: m.args[1].address() } }, icon: Surface.from_address(m.args[2].address()), serial: m.args[3].uint() }),
-        1 => .Some(.SetSelection { source: DataSource.from_address(m.args[0].address()), serial: m.args[1].uint() }),
+        0 => .Some(.StartDrag { source: DataSource.from_address(m.args.address(0)), origin: Surface { resource: wayland.server.Resource { at: m.args.address(1) } }, icon: Surface.from_address(m.args.address(2)), serial: m.args.uint(3) }),
+        1 => .Some(.SetSelection { source: DataSource.from_address(m.args.address(0)), serial: m.args.uint(1) }),
         2 => .Some(.Release),
         _ => .None,
     }
@@ -1558,12 +1614,15 @@ pub enum DataDeviceManagerRequest {
     Release
 }
 
+/// What the messages of a `wl_data_device_manager` have as their interface.
+pub const DATA_DEVICE_MANAGER_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_data_device_manager")
+
 /// The request, if it is for a `wl_data_device_manager`.
 pub fn DataDeviceManagerRequest.of(m: wayland.server.Request) -> Option<DataDeviceManagerRequest> {
-    if m.interface != "wl_data_device_manager" { return .None }
+    if m.interface != DATA_DEVICE_MANAGER_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.CreateDataSource { id: DataSource { resource: wayland.server.Resource { at: m.args[0].address() } } }),
-        1 => .Some(.GetDataDevice { id: DataDevice { resource: wayland.server.Resource { at: m.args[0].address() } }, seat: Seat { resource: wayland.server.Resource { at: m.args[1].address() } } }),
+        0 => .Some(.CreateDataSource { id: DataSource { resource: wayland.server.Resource { at: m.args.address(0) } } }),
+        1 => .Some(.GetDataDevice { id: DataDevice { resource: wayland.server.Resource { at: m.args.address(0) } }, seat: Seat { resource: wayland.server.Resource { at: m.args.address(1) } } }),
         2 => .Some(.Release),
         _ => .None,
     }
@@ -1629,11 +1688,14 @@ pub enum ShellRequest {
     GetShellSurface { id: ShellSurface, surface: Surface }
 }
 
+/// What the messages of a `wl_shell` have as their interface.
+pub const SHELL_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_shell")
+
 /// The request, if it is for a `wl_shell`.
 pub fn ShellRequest.of(m: wayland.server.Request) -> Option<ShellRequest> {
-    if m.interface != "wl_shell" { return .None }
+    if m.interface != SHELL_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.GetShellSurface { id: ShellSurface { resource: wayland.server.Resource { at: m.args[0].address() } }, surface: Surface { resource: wayland.server.Resource { at: m.args[1].address() } } }),
+        0 => .Some(.GetShellSurface { id: ShellSurface { resource: wayland.server.Resource { at: m.args.address(0) } }, surface: Surface { resource: wayland.server.Resource { at: m.args.address(1) } } }),
         _ => .None,
     }
 }
@@ -1734,6 +1796,8 @@ pub fn ShellSurface.create(client: wayland.server.Client, version: u32, id: u32 
     ShellSurface { resource: wayland.server.Resource.create(client, ShellSurface.interface(), version.to_i32(), id) }
 }
 
+priv const SHELL_SURFACE_PING_SHAPE: wayland.Shape = wayland.Shape.of("u")
+
 /// `wl_shell_surface.ping`: ping client
 ///
 /// Ping a client to check if it is receiving events and sending
@@ -1741,8 +1805,10 @@ pub fn ShellSurface.create(client: wayland.server.Client, version: u32, id: u32 
 ///
 /// - `serial`: serial number of the ping
 pub fn ShellSurface.send_ping(o: ShellSurface, serial: u32) needs { wayland.Native } {
-    o.resource.send_event(0, [.Uint(serial)])
+    o.resource.send_words(0, SHELL_SURFACE_PING_SHAPE, [serial.to_u64()])
 }
+
+priv const SHELL_SURFACE_CONFIGURE_SHAPE: wayland.Shape = wayland.Shape.of("uii")
 
 /// `wl_shell_surface.configure`: suggest resize
 ///
@@ -1768,8 +1834,10 @@ pub fn ShellSurface.send_ping(o: ShellSurface, serial: u32) needs { wayland.Nati
 /// - `width`: new width of the surface
 /// - `height`: new height of the surface
 pub fn ShellSurface.send_configure(o: ShellSurface, edges: u32, width: i32, height: i32) needs { wayland.Native } {
-    o.resource.send_event(1, [.Uint(edges), .Int(width), .Int(height)])
+    o.resource.send_words(1, SHELL_SURFACE_CONFIGURE_SHAPE, [edges.to_u64(), width.to_u64(), height.to_u64()])
 }
+
+priv const SHELL_SURFACE_POPUP_DONE_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `wl_shell_surface.popup_done`: popup interaction is done
 ///
@@ -1777,7 +1845,7 @@ pub fn ShellSurface.send_configure(o: ShellSurface, edges: u32, width: i32, heig
 /// that is, when the user clicks a surface that doesn't belong
 /// to the client owning the popup surface.
 pub fn ShellSurface.send_popup_done(o: ShellSurface) needs { wayland.Native } {
-    o.resource.send_event(2, [])
+    o.resource.send_words(2, SHELL_SURFACE_POPUP_DONE_SHAPE, [])
 }
 
 /// What a client wants of a `wl_shell_surface`.
@@ -1950,20 +2018,23 @@ pub enum ShellSurfaceRequest {
     SetClass { class_: str }
 }
 
+/// What the messages of a `wl_shell_surface` have as their interface.
+pub const SHELL_SURFACE_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_shell_surface")
+
 /// The request, if it is for a `wl_shell_surface`.
 pub fn ShellSurfaceRequest.of(m: wayland.server.Request) -> Option<ShellSurfaceRequest> {
-    if m.interface != "wl_shell_surface" { return .None }
+    if m.interface != SHELL_SURFACE_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.Pong { serial: m.args[0].uint() }),
-        1 => .Some(.Move { seat: Seat { resource: wayland.server.Resource { at: m.args[0].address() } }, serial: m.args[1].uint() }),
-        2 => .Some(.Resize { seat: Seat { resource: wayland.server.Resource { at: m.args[0].address() } }, serial: m.args[1].uint(), edges: m.args[2].uint() }),
+        0 => .Some(.Pong { serial: m.args.uint(0) }),
+        1 => .Some(.Move { seat: Seat { resource: wayland.server.Resource { at: m.args.address(0) } }, serial: m.args.uint(1) }),
+        2 => .Some(.Resize { seat: Seat { resource: wayland.server.Resource { at: m.args.address(0) } }, serial: m.args.uint(1), edges: m.args.uint(2) }),
         3 => .Some(.SetToplevel),
-        4 => .Some(.SetTransient { parent: Surface { resource: wayland.server.Resource { at: m.args[0].address() } }, x: m.args[1].int(), y: m.args[2].int(), flags: m.args[3].uint() }),
-        5 => .Some(.SetFullscreen { method: m.args[0].uint(), framerate: m.args[1].uint(), output: Output.from_address(m.args[2].address()) }),
-        6 => .Some(.SetPopup { seat: Seat { resource: wayland.server.Resource { at: m.args[0].address() } }, serial: m.args[1].uint(), parent: Surface { resource: wayland.server.Resource { at: m.args[2].address() } }, x: m.args[3].int(), y: m.args[4].int(), flags: m.args[5].uint() }),
-        7 => .Some(.SetMaximized { output: Output.from_address(m.args[0].address()) }),
-        8 => .Some(.SetTitle { title: m.args[0].text() ?? "" }),
-        9 => .Some(.SetClass { class_: m.args[0].text() ?? "" }),
+        4 => .Some(.SetTransient { parent: Surface { resource: wayland.server.Resource { at: m.args.address(0) } }, x: m.args.int(1), y: m.args.int(2), flags: m.args.uint(3) }),
+        5 => .Some(.SetFullscreen { method: m.args.uint(0), framerate: m.args.uint(1), output: Output.from_address(m.args.address(2)) }),
+        6 => .Some(.SetPopup { seat: Seat { resource: wayland.server.Resource { at: m.args.address(0) } }, serial: m.args.uint(1), parent: Surface { resource: wayland.server.Resource { at: m.args.address(2) } }, x: m.args.int(3), y: m.args.int(4), flags: m.args.uint(5) }),
+        7 => .Some(.SetMaximized { output: Output.from_address(m.args.address(0)) }),
+        8 => .Some(.SetTitle { title: m.args.text(0) ?? "" }),
+        9 => .Some(.SetClass { class_: m.args.text(0) ?? "" }),
         _ => .None,
     }
 }
@@ -2059,6 +2130,8 @@ pub fn Surface.create(client: wayland.server.Client, version: u32, id: u32 = 0) 
     Surface { resource: wayland.server.Resource.create(client, Surface.interface(), version.to_i32(), id) }
 }
 
+priv const SURFACE_ENTER_SHAPE: wayland.Shape = wayland.Shape.of("o")
+
 /// `wl_surface.enter`: surface enters an output
 ///
 /// This is emitted whenever a surface's creation, movement, or resizing
@@ -2069,8 +2142,10 @@ pub fn Surface.create(client: wayland.server.Client, version: u32, id: u32 = 0) 
 ///
 /// - `output`: output entered by the surface
 pub fn Surface.send_enter(o: Surface, output: Output) needs { wayland.Native } {
-    o.resource.send_event(0, [.Object(output.resource.at)])
+    o.resource.send_words(0, SURFACE_ENTER_SHAPE, [output.resource.at])
 }
+
+priv const SURFACE_LEAVE_SHAPE: wayland.Shape = wayland.Shape.of("o")
 
 /// `wl_surface.leave`: surface leaves an output
 ///
@@ -2086,8 +2161,10 @@ pub fn Surface.send_enter(o: Surface, output: Output) needs { wayland.Native } {
 ///
 /// - `output`: output left by the surface
 pub fn Surface.send_leave(o: Surface, output: Output) needs { wayland.Native } {
-    o.resource.send_event(1, [.Object(output.resource.at)])
+    o.resource.send_words(1, SURFACE_LEAVE_SHAPE, [output.resource.at])
 }
+
+priv const SURFACE_PREFERRED_BUFFER_SCALE_SHAPE: wayland.Shape = wayland.Shape.of("i")
 
 /// `wl_surface.preferred_buffer_scale`: preferred buffer scale for the surface
 ///
@@ -2108,8 +2185,10 @@ pub fn Surface.send_leave(o: Surface, output: Output) needs { wayland.Native } {
 ///
 /// - `factor`: preferred scaling factor
 pub fn Surface.send_preferred_buffer_scale(o: Surface, factor: i32) needs { wayland.Native } {
-    o.resource.send_event(2, [.Int(factor)])
+    o.resource.send_words(2, SURFACE_PREFERRED_BUFFER_SCALE_SHAPE, [factor.to_u64()])
 }
+
+priv const SURFACE_PREFERRED_BUFFER_TRANSFORM_SHAPE: wayland.Shape = wayland.Shape.of("u")
 
 /// `wl_surface.preferred_buffer_transform`: preferred buffer transform for the surface
 ///
@@ -2127,7 +2206,7 @@ pub fn Surface.send_preferred_buffer_scale(o: Surface, factor: i32) needs { wayl
 ///
 /// - `transform`: preferred transform (`OUTPUT_TRANSFORM_*`)
 pub fn Surface.send_preferred_buffer_transform(o: Surface, transform: u32) needs { wayland.Native } {
-    o.resource.send_event(3, [.Uint(transform)])
+    o.resource.send_words(3, SURFACE_PREFERRED_BUFFER_TRANSFORM_SHAPE, [transform.to_u64()])
 }
 
 /// What a client wants of a `wl_surface`.
@@ -2542,22 +2621,25 @@ pub enum SurfaceRequest {
     GetRelease { callback: Callback }
 }
 
+/// What the messages of a `wl_surface` have as their interface.
+pub const SURFACE_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_surface")
+
 /// The request, if it is for a `wl_surface`.
 pub fn SurfaceRequest.of(m: wayland.server.Request) -> Option<SurfaceRequest> {
-    if m.interface != "wl_surface" { return .None }
+    if m.interface != SURFACE_INTERFACE { return .None }
     match m.opcode {
         0 => .Some(.Destroy),
-        1 => .Some(.Attach { buffer: Buffer.from_address(m.args[0].address()), x: m.args[1].int(), y: m.args[2].int() }),
-        2 => .Some(.Damage { x: m.args[0].int(), y: m.args[1].int(), width: m.args[2].int(), height: m.args[3].int() }),
-        3 => .Some(.Frame { callback: Callback { resource: wayland.server.Resource { at: m.args[0].address() } } }),
-        4 => .Some(.SetOpaqueRegion { r#region: Region.from_address(m.args[0].address()) }),
-        5 => .Some(.SetInputRegion { r#region: Region.from_address(m.args[0].address()) }),
+        1 => .Some(.Attach { buffer: Buffer.from_address(m.args.address(0)), x: m.args.int(1), y: m.args.int(2) }),
+        2 => .Some(.Damage { x: m.args.int(0), y: m.args.int(1), width: m.args.int(2), height: m.args.int(3) }),
+        3 => .Some(.Frame { callback: Callback { resource: wayland.server.Resource { at: m.args.address(0) } } }),
+        4 => .Some(.SetOpaqueRegion { r#region: Region.from_address(m.args.address(0)) }),
+        5 => .Some(.SetInputRegion { r#region: Region.from_address(m.args.address(0)) }),
         6 => .Some(.Commit),
-        7 => .Some(.SetBufferTransform { transform: m.args[0].int() }),
-        8 => .Some(.SetBufferScale { scale: m.args[0].int() }),
-        9 => .Some(.DamageBuffer { x: m.args[0].int(), y: m.args[1].int(), width: m.args[2].int(), height: m.args[3].int() }),
-        10 => .Some(.Offset { x: m.args[0].int(), y: m.args[1].int() }),
-        11 => .Some(.GetRelease { callback: Callback { resource: wayland.server.Resource { at: m.args[0].address() } } }),
+        7 => .Some(.SetBufferTransform { transform: m.args.int(0) }),
+        8 => .Some(.SetBufferScale { scale: m.args.int(0) }),
+        9 => .Some(.DamageBuffer { x: m.args.int(0), y: m.args.int(1), width: m.args.int(2), height: m.args.int(3) }),
+        10 => .Some(.Offset { x: m.args.int(0), y: m.args.int(1) }),
+        11 => .Some(.GetRelease { callback: Callback { resource: wayland.server.Resource { at: m.args.address(0) } } }),
         _ => .None,
     }
 }
@@ -2624,6 +2706,8 @@ pub fn Seat.create_global(display: wayland.server.Display, version: u32) -> wayl
     wayland.server.Global.create(display, Seat.interface(), version.to_i32(), 0, 0)
 }
 
+priv const SEAT_CAPABILITIES_SHAPE: wayland.Shape = wayland.Shape.of("u")
+
 /// `wl_seat.capabilities`: seat capabilities changed
 ///
 /// This is sent on binding to the seat global or whenever a seat gains
@@ -2654,7 +2738,7 @@ pub fn Seat.create_global(display: wayland.server.Display, version: u32) -> wayl
 ///
 /// - `capabilities`: capabilities of the seat (`SEAT_CAPABILITY_*`)
 pub fn Seat.send_capabilities(o: Seat, capabilities: u32) needs { wayland.Native } {
-    o.resource.send_event(0, [.Uint(capabilities)])
+    o.resource.send_words(0, SEAT_CAPABILITIES_SHAPE, [capabilities.to_u64()])
 }
 
 /// `wl_seat.name`: unique identifier for this seat
@@ -2734,13 +2818,16 @@ pub enum SeatRequest {
     Release
 }
 
+/// What the messages of a `wl_seat` have as their interface.
+pub const SEAT_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_seat")
+
 /// The request, if it is for a `wl_seat`.
 pub fn SeatRequest.of(m: wayland.server.Request) -> Option<SeatRequest> {
-    if m.interface != "wl_seat" { return .None }
+    if m.interface != SEAT_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.GetPointer { id: Pointer { resource: wayland.server.Resource { at: m.args[0].address() } } }),
-        1 => .Some(.GetKeyboard { id: Keyboard { resource: wayland.server.Resource { at: m.args[0].address() } } }),
-        2 => .Some(.GetTouch { id: Touch { resource: wayland.server.Resource { at: m.args[0].address() } } }),
+        0 => .Some(.GetPointer { id: Pointer { resource: wayland.server.Resource { at: m.args.address(0) } } }),
+        1 => .Some(.GetKeyboard { id: Keyboard { resource: wayland.server.Resource { at: m.args.address(0) } } }),
+        2 => .Some(.GetTouch { id: Touch { resource: wayland.server.Resource { at: m.args.address(0) } } }),
         3 => .Some(.Release),
         _ => .None,
     }
@@ -2879,6 +2966,8 @@ pub fn Pointer.create(client: wayland.server.Client, version: u32, id: u32 = 0) 
     Pointer { resource: wayland.server.Resource.create(client, Pointer.interface(), version.to_i32(), id) }
 }
 
+priv const POINTER_ENTER_SHAPE: wayland.Shape = wayland.Shape.of("uoff")
+
 /// `wl_pointer.enter`: enter event
 ///
 /// Notification that this seat's pointer is focused on a certain
@@ -2893,8 +2982,10 @@ pub fn Pointer.create(client: wayland.server.Client, version: u32, id: u32 = 0) 
 /// - `surface_x`: surface-local x coordinate
 /// - `surface_y`: surface-local y coordinate
 pub fn Pointer.send_enter(o: Pointer, serial: u32, surface: Surface, surface_x: wayland.Fixed, surface_y: wayland.Fixed) needs { wayland.Native } {
-    o.resource.send_event(0, [.Uint(serial), .Object(surface.resource.at), .Fixed(surface_x), .Fixed(surface_y)])
+    o.resource.send_words(0, POINTER_ENTER_SHAPE, [serial.to_u64(), surface.resource.at, surface_x.raw.to_u64(), surface_y.raw.to_u64()])
 }
+
+priv const POINTER_LEAVE_SHAPE: wayland.Shape = wayland.Shape.of("uo")
 
 /// `wl_pointer.leave`: leave event
 ///
@@ -2912,8 +3003,10 @@ pub fn Pointer.send_enter(o: Pointer, serial: u32, surface: Surface, surface_x: 
 /// - `serial`: serial number of the leave event
 /// - `surface`: surface left by the pointer
 pub fn Pointer.send_leave(o: Pointer, serial: u32, surface: Surface) needs { wayland.Native } {
-    o.resource.send_event(1, [.Uint(serial), .Object(surface.resource.at)])
+    o.resource.send_words(1, POINTER_LEAVE_SHAPE, [serial.to_u64(), surface.resource.at])
 }
+
+priv const POINTER_MOTION_SHAPE: wayland.Shape = wayland.Shape.of("uff")
 
 /// `wl_pointer.motion`: pointer motion event
 ///
@@ -2925,8 +3018,10 @@ pub fn Pointer.send_leave(o: Pointer, serial: u32, surface: Surface) needs { way
 /// - `surface_x`: surface-local x coordinate
 /// - `surface_y`: surface-local y coordinate
 pub fn Pointer.send_motion(o: Pointer, time: u32, surface_x: wayland.Fixed, surface_y: wayland.Fixed) needs { wayland.Native } {
-    o.resource.send_event(2, [.Uint(time), .Fixed(surface_x), .Fixed(surface_y)])
+    o.resource.send_words(2, POINTER_MOTION_SHAPE, [time.to_u64(), surface_x.raw.to_u64(), surface_y.raw.to_u64()])
 }
+
+priv const POINTER_BUTTON_SHAPE: wayland.Shape = wayland.Shape.of("uuuu")
 
 /// `wl_pointer.button`: pointer button event
 ///
@@ -2950,8 +3045,10 @@ pub fn Pointer.send_motion(o: Pointer, time: u32, surface_x: wayland.Fixed, surf
 /// - `button`: button that produced the event
 /// - `state`: physical state of the button (`POINTER_BUTTON_STATE_*`)
 pub fn Pointer.send_button(o: Pointer, serial: u32, time: u32, button: u32, state: u32) needs { wayland.Native } {
-    o.resource.send_event(3, [.Uint(serial), .Uint(time), .Uint(button), .Uint(state)])
+    o.resource.send_words(3, POINTER_BUTTON_SHAPE, [serial.to_u64(), time.to_u64(), button.to_u64(), state.to_u64()])
 }
+
+priv const POINTER_AXIS_SHAPE: wayland.Shape = wayland.Shape.of("uuf")
 
 /// `wl_pointer.axis`: axis event
 ///
@@ -2976,8 +3073,10 @@ pub fn Pointer.send_button(o: Pointer, serial: u32, time: u32, button: u32, stat
 /// - `axis`: axis type (`POINTER_AXIS_*`)
 /// - `value`: length of vector in surface-local coordinate space
 pub fn Pointer.send_axis(o: Pointer, time: u32, axis: u32, value: wayland.Fixed) needs { wayland.Native } {
-    o.resource.send_event(4, [.Uint(time), .Uint(axis), .Fixed(value)])
+    o.resource.send_words(4, POINTER_AXIS_SHAPE, [time.to_u64(), axis.to_u64(), value.raw.to_u64()])
 }
+
+priv const POINTER_FRAME_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `wl_pointer.frame`: end of a pointer event sequence
 ///
@@ -3018,8 +3117,10 @@ pub fn Pointer.send_axis(o: Pointer, time: u32, axis: u32, value: wayland.Fixed)
 ///
 /// Since version 5.
 pub fn Pointer.send_frame(o: Pointer) needs { wayland.Native } {
-    o.resource.send_event(5, [])
+    o.resource.send_words(5, POINTER_FRAME_SHAPE, [])
 }
+
+priv const POINTER_AXIS_SOURCE_SHAPE: wayland.Shape = wayland.Shape.of("u")
 
 /// `wl_pointer.axis_source`: axis source event
 ///
@@ -3053,8 +3154,10 @@ pub fn Pointer.send_frame(o: Pointer) needs { wayland.Native } {
 ///
 /// - `axis_source`: source of the axis event (`POINTER_AXIS_SOURCE_*`)
 pub fn Pointer.send_axis_source(o: Pointer, axis_source: u32) needs { wayland.Native } {
-    o.resource.send_event(6, [.Uint(axis_source)])
+    o.resource.send_words(6, POINTER_AXIS_SOURCE_SHAPE, [axis_source.to_u64()])
 }
+
+priv const POINTER_AXIS_STOP_SHAPE: wayland.Shape = wayland.Shape.of("uu")
 
 /// `wl_pointer.axis_stop`: axis stop event
 ///
@@ -3078,8 +3181,10 @@ pub fn Pointer.send_axis_source(o: Pointer, axis_source: u32) needs { wayland.Na
 /// - `time`: timestamp with millisecond granularity
 /// - `axis`: the axis stopped with this event (`POINTER_AXIS_*`)
 pub fn Pointer.send_axis_stop(o: Pointer, time: u32, axis: u32) needs { wayland.Native } {
-    o.resource.send_event(7, [.Uint(time), .Uint(axis)])
+    o.resource.send_words(7, POINTER_AXIS_STOP_SHAPE, [time.to_u64(), axis.to_u64()])
 }
+
+priv const POINTER_AXIS_DISCRETE_SHAPE: wayland.Shape = wayland.Shape.of("ui")
 
 /// `wl_pointer.axis_discrete`: axis click event
 ///
@@ -3121,8 +3226,10 @@ pub fn Pointer.send_axis_stop(o: Pointer, time: u32, axis: u32) needs { wayland.
 /// - `axis`: axis type (`POINTER_AXIS_*`)
 /// - `discrete`: number of steps
 pub fn Pointer.send_axis_discrete(o: Pointer, axis: u32, discrete: i32) needs { wayland.Native } {
-    o.resource.send_event(8, [.Uint(axis), .Int(discrete)])
+    o.resource.send_words(8, POINTER_AXIS_DISCRETE_SHAPE, [axis.to_u64(), discrete.to_u64()])
 }
+
+priv const POINTER_AXIS_VALUE120_SHAPE: wayland.Shape = wayland.Shape.of("ui")
 
 /// `wl_pointer.axis_value120`: axis high-resolution scroll event
 ///
@@ -3153,8 +3260,10 @@ pub fn Pointer.send_axis_discrete(o: Pointer, axis: u32, discrete: i32) needs { 
 /// - `axis`: axis type (`POINTER_AXIS_*`)
 /// - `value120`: scroll distance as fraction of 120
 pub fn Pointer.send_axis_value120(o: Pointer, axis: u32, value120: i32) needs { wayland.Native } {
-    o.resource.send_event(9, [.Uint(axis), .Int(value120)])
+    o.resource.send_words(9, POINTER_AXIS_VALUE120_SHAPE, [axis.to_u64(), value120.to_u64()])
 }
+
+priv const POINTER_AXIS_RELATIVE_DIRECTION_SHAPE: wayland.Shape = wayland.Shape.of("uu")
 
 /// `wl_pointer.axis_relative_direction`: axis relative physical direction event
 ///
@@ -3199,8 +3308,10 @@ pub fn Pointer.send_axis_value120(o: Pointer, axis: u32, value120: i32) needs { 
 /// - `axis`: axis type (`POINTER_AXIS_*`)
 /// - `direction`: physical direction relative to axis motion (`POINTER_AXIS_RELATIVE_DIRECTION_*`)
 pub fn Pointer.send_axis_relative_direction(o: Pointer, axis: u32, direction: u32) needs { wayland.Native } {
-    o.resource.send_event(10, [.Uint(axis), .Uint(direction)])
+    o.resource.send_words(10, POINTER_AXIS_RELATIVE_DIRECTION_SHAPE, [axis.to_u64(), direction.to_u64()])
 }
+
+priv const POINTER_WARP_SHAPE: wayland.Shape = wayland.Shape.of("ff")
 
 /// `wl_pointer.warp`: pointer warp event
 ///
@@ -3223,7 +3334,7 @@ pub fn Pointer.send_axis_relative_direction(o: Pointer, axis: u32, direction: u3
 /// - `surface_x`: surface-local x coordinate
 /// - `surface_y`: surface-local y coordinate
 pub fn Pointer.send_warp(o: Pointer, surface_x: wayland.Fixed, surface_y: wayland.Fixed) needs { wayland.Native } {
-    o.resource.send_event(11, [.Fixed(surface_x), .Fixed(surface_y)])
+    o.resource.send_words(11, POINTER_WARP_SHAPE, [surface_x.raw.to_u64(), surface_y.raw.to_u64()])
 }
 
 /// What a client wants of a `wl_pointer`.
@@ -3282,11 +3393,14 @@ pub enum PointerRequest {
     Release
 }
 
+/// What the messages of a `wl_pointer` have as their interface.
+pub const POINTER_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_pointer")
+
 /// The request, if it is for a `wl_pointer`.
 pub fn PointerRequest.of(m: wayland.server.Request) -> Option<PointerRequest> {
-    if m.interface != "wl_pointer" { return .None }
+    if m.interface != POINTER_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.SetCursor { serial: m.args[0].uint(), surface: Surface.from_address(m.args[1].address()), hotspot_x: m.args[2].int(), hotspot_y: m.args[3].int() }),
+        0 => .Some(.SetCursor { serial: m.args.uint(0), surface: Surface.from_address(m.args.address(1)), hotspot_x: m.args.int(2), hotspot_y: m.args.int(3) }),
         1 => .Some(.Release),
         _ => .None,
     }
@@ -3408,6 +3522,8 @@ pub fn Keyboard.send_enter(o: Keyboard, serial: u32, surface: Surface, keys: [u8
     o.resource.send_event(1, [.Uint(serial), .Object(surface.resource.at), .Array(keys.to_vec())])
 }
 
+priv const KEYBOARD_LEAVE_SHAPE: wayland.Shape = wayland.Shape.of("uo")
+
 /// `wl_keyboard.leave`: leave event
 ///
 /// Notification that this seat's keyboard focus is no longer on
@@ -3424,8 +3540,10 @@ pub fn Keyboard.send_enter(o: Keyboard, serial: u32, surface: Surface, keys: [u8
 /// - `serial`: serial number of the leave event
 /// - `surface`: surface that lost keyboard focus
 pub fn Keyboard.send_leave(o: Keyboard, serial: u32, surface: Surface) needs { wayland.Native } {
-    o.resource.send_event(2, [.Uint(serial), .Object(surface.resource.at)])
+    o.resource.send_words(2, KEYBOARD_LEAVE_SHAPE, [serial.to_u64(), surface.resource.at])
 }
+
+priv const KEYBOARD_KEY_SHAPE: wayland.Shape = wayland.Shape.of("uuuu")
 
 /// `wl_keyboard.key`: key event
 ///
@@ -3458,8 +3576,10 @@ pub fn Keyboard.send_leave(o: Keyboard, serial: u32, surface: Surface) needs { w
 /// - `key`: key that produced the event
 /// - `state`: physical state of the key (`KEYBOARD_KEY_STATE_*`)
 pub fn Keyboard.send_key(o: Keyboard, serial: u32, time: u32, key: u32, state: u32) needs { wayland.Native } {
-    o.resource.send_event(3, [.Uint(serial), .Uint(time), .Uint(key), .Uint(state)])
+    o.resource.send_words(3, KEYBOARD_KEY_SHAPE, [serial.to_u64(), time.to_u64(), key.to_u64(), state.to_u64()])
 }
+
+priv const KEYBOARD_MODIFIERS_SHAPE: wayland.Shape = wayland.Shape.of("uuuuu")
 
 /// `wl_keyboard.modifiers`: modifier and group state
 ///
@@ -3483,8 +3603,10 @@ pub fn Keyboard.send_key(o: Keyboard, serial: u32, time: u32, key: u32, state: u
 /// - `mods_locked`: locked modifiers
 /// - `group`: keyboard layout
 pub fn Keyboard.send_modifiers(o: Keyboard, serial: u32, mods_depressed: u32, mods_latched: u32, mods_locked: u32, group: u32) needs { wayland.Native } {
-    o.resource.send_event(4, [.Uint(serial), .Uint(mods_depressed), .Uint(mods_latched), .Uint(mods_locked), .Uint(group)])
+    o.resource.send_words(4, KEYBOARD_MODIFIERS_SHAPE, [serial.to_u64(), mods_depressed.to_u64(), mods_latched.to_u64(), mods_locked.to_u64(), group.to_u64()])
 }
+
+priv const KEYBOARD_REPEAT_INFO_SHAPE: wayland.Shape = wayland.Shape.of("ii")
 
 /// `wl_keyboard.repeat_info`: repeat rate and delay
 ///
@@ -3506,7 +3628,7 @@ pub fn Keyboard.send_modifiers(o: Keyboard, serial: u32, mods_depressed: u32, mo
 /// - `rate`: the rate of repeating keys in characters per second
 /// - `delay`: delay in milliseconds since key down until repeating starts
 pub fn Keyboard.send_repeat_info(o: Keyboard, rate: i32, delay: i32) needs { wayland.Native } {
-    o.resource.send_event(5, [.Int(rate), .Int(delay)])
+    o.resource.send_words(5, KEYBOARD_REPEAT_INFO_SHAPE, [rate.to_u64(), delay.to_u64()])
 }
 
 /// What a client wants of a `wl_keyboard`.
@@ -3518,9 +3640,12 @@ pub enum KeyboardRequest {
     Release
 }
 
+/// What the messages of a `wl_keyboard` have as their interface.
+pub const KEYBOARD_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_keyboard")
+
 /// The request, if it is for a `wl_keyboard`.
 pub fn KeyboardRequest.of(m: wayland.server.Request) -> Option<KeyboardRequest> {
-    if m.interface != "wl_keyboard" { return .None }
+    if m.interface != KEYBOARD_INTERFACE { return .None }
     match m.opcode {
         0 => .Some(.Release),
         _ => .None,
@@ -3556,6 +3681,8 @@ pub fn Touch.create(client: wayland.server.Client, version: u32, id: u32 = 0) ->
     Touch { resource: wayland.server.Resource.create(client, Touch.interface(), version.to_i32(), id) }
 }
 
+priv const TOUCH_DOWN_SHAPE: wayland.Shape = wayland.Shape.of("uuoiff")
+
 /// `wl_touch.down`: touch down event and beginning of a touch sequence
 ///
 /// A new touch point has appeared on the surface. This touch point is
@@ -3570,8 +3697,10 @@ pub fn Touch.create(client: wayland.server.Client, version: u32, id: u32 = 0) ->
 /// - `x`: surface-local x coordinate
 /// - `y`: surface-local y coordinate
 pub fn Touch.send_down(o: Touch, serial: u32, time: u32, surface: Surface, id: i32, x: wayland.Fixed, y: wayland.Fixed) needs { wayland.Native } {
-    o.resource.send_event(0, [.Uint(serial), .Uint(time), .Object(surface.resource.at), .Int(id), .Fixed(x), .Fixed(y)])
+    o.resource.send_words(0, TOUCH_DOWN_SHAPE, [serial.to_u64(), time.to_u64(), surface.resource.at, id.to_u64(), x.raw.to_u64(), y.raw.to_u64()])
 }
+
+priv const TOUCH_UP_SHAPE: wayland.Shape = wayland.Shape.of("uui")
 
 /// `wl_touch.up`: end of a touch event sequence
 ///
@@ -3583,8 +3712,10 @@ pub fn Touch.send_down(o: Touch, serial: u32, time: u32, surface: Surface, id: i
 /// - `time`: timestamp with millisecond granularity
 /// - `id`: the unique ID of this touch point
 pub fn Touch.send_up(o: Touch, serial: u32, time: u32, id: i32) needs { wayland.Native } {
-    o.resource.send_event(1, [.Uint(serial), .Uint(time), .Int(id)])
+    o.resource.send_words(1, TOUCH_UP_SHAPE, [serial.to_u64(), time.to_u64(), id.to_u64()])
 }
+
+priv const TOUCH_MOTION_SHAPE: wayland.Shape = wayland.Shape.of("uiff")
 
 /// `wl_touch.motion`: update of touch point coordinates
 ///
@@ -3595,8 +3726,10 @@ pub fn Touch.send_up(o: Touch, serial: u32, time: u32, id: i32) needs { wayland.
 /// - `x`: surface-local x coordinate
 /// - `y`: surface-local y coordinate
 pub fn Touch.send_motion(o: Touch, time: u32, id: i32, x: wayland.Fixed, y: wayland.Fixed) needs { wayland.Native } {
-    o.resource.send_event(2, [.Uint(time), .Int(id), .Fixed(x), .Fixed(y)])
+    o.resource.send_words(2, TOUCH_MOTION_SHAPE, [time.to_u64(), id.to_u64(), x.raw.to_u64(), y.raw.to_u64()])
 }
+
+priv const TOUCH_FRAME_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `wl_touch.frame`: end of touch frame event
 ///
@@ -3609,8 +3742,10 @@ pub fn Touch.send_motion(o: Touch, time: u32, id: i32, x: wayland.Fixed, y: wayl
 /// must assume that any state not updated in a frame is unchanged from the
 /// previously known state.
 pub fn Touch.send_frame(o: Touch) needs { wayland.Native } {
-    o.resource.send_event(3, [])
+    o.resource.send_words(3, TOUCH_FRAME_SHAPE, [])
 }
+
+priv const TOUCH_CANCEL_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `wl_touch.cancel`: touch session cancelled
 ///
@@ -3623,8 +3758,10 @@ pub fn Touch.send_frame(o: Touch) needs { wayland.Native } {
 ///
 /// No frame event is required after the cancel event.
 pub fn Touch.send_cancel(o: Touch) needs { wayland.Native } {
-    o.resource.send_event(4, [])
+    o.resource.send_words(4, TOUCH_CANCEL_SHAPE, [])
 }
+
+priv const TOUCH_SHAPE_SHAPE: wayland.Shape = wayland.Shape.of("iff")
 
 /// `wl_touch.shape`: update shape of touch point
 ///
@@ -3660,8 +3797,10 @@ pub fn Touch.send_cancel(o: Touch) needs { wayland.Native } {
 /// - `major`: length of the major axis in surface-local coordinates
 /// - `minor`: length of the minor axis in surface-local coordinates
 pub fn Touch.send_shape(o: Touch, id: i32, major: wayland.Fixed, minor: wayland.Fixed) needs { wayland.Native } {
-    o.resource.send_event(5, [.Int(id), .Fixed(major), .Fixed(minor)])
+    o.resource.send_words(5, TOUCH_SHAPE_SHAPE, [id.to_u64(), major.raw.to_u64(), minor.raw.to_u64()])
 }
+
+priv const TOUCH_ORIENTATION_SHAPE: wayland.Shape = wayland.Shape.of("if")
 
 /// `wl_touch.orientation`: update orientation of touch point
 ///
@@ -3694,7 +3833,7 @@ pub fn Touch.send_shape(o: Touch, id: i32, major: wayland.Fixed, minor: wayland.
 /// - `id`: the unique ID of this touch point
 /// - `orientation`: angle between major axis and positive surface y-axis in degrees
 pub fn Touch.send_orientation(o: Touch, id: i32, orientation: wayland.Fixed) needs { wayland.Native } {
-    o.resource.send_event(6, [.Int(id), .Fixed(orientation)])
+    o.resource.send_words(6, TOUCH_ORIENTATION_SHAPE, [id.to_u64(), orientation.raw.to_u64()])
 }
 
 /// What a client wants of a `wl_touch`.
@@ -3706,9 +3845,12 @@ pub enum TouchRequest {
     Release
 }
 
+/// What the messages of a `wl_touch` have as their interface.
+pub const TOUCH_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_touch")
+
 /// The request, if it is for a `wl_touch`.
 pub fn TouchRequest.of(m: wayland.server.Request) -> Option<TouchRequest> {
-    if m.interface != "wl_touch" { return .None }
+    if m.interface != TOUCH_INTERFACE { return .None }
     match m.opcode {
         0 => .Some(.Release),
         _ => .None,
@@ -3863,6 +4005,8 @@ pub fn Output.send_geometry(o: Output, x: i32, y: i32, physical_width: i32, phys
     o.resource.send_event(0, [.Int(x), .Int(y), .Int(physical_width), .Int(physical_height), .Int(subpixel), .Text(.Some(make.clone())), .Text(.Some(model.clone())), .Int(transform)])
 }
 
+priv const OUTPUT_MODE_SHAPE: wayland.Shape = wayland.Shape.of("uiii")
+
 /// `wl_output.mode`: advertise available modes for the output
 ///
 /// The mode event describes an available mode for the output.
@@ -3904,8 +4048,10 @@ pub fn Output.send_geometry(o: Output, x: i32, y: i32, physical_width: i32, phys
 /// - `height`: height of the mode in hardware units
 /// - `refresh`: vertical refresh rate in mHz
 pub fn Output.send_mode(o: Output, flags: u32, width: i32, height: i32, refresh: i32) needs { wayland.Native } {
-    o.resource.send_event(1, [.Uint(flags), .Int(width), .Int(height), .Int(refresh)])
+    o.resource.send_words(1, OUTPUT_MODE_SHAPE, [flags.to_u64(), width.to_u64(), height.to_u64(), refresh.to_u64()])
 }
+
+priv const OUTPUT_DONE_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `wl_output.done`: sent all information about output
 ///
@@ -3917,8 +4063,10 @@ pub fn Output.send_mode(o: Output, flags: u32, width: i32, height: i32, refresh:
 ///
 /// Since version 2.
 pub fn Output.send_done(o: Output) needs { wayland.Native } {
-    o.resource.send_event(2, [])
+    o.resource.send_words(2, OUTPUT_DONE_SHAPE, [])
 }
+
+priv const OUTPUT_SCALE_SHAPE: wayland.Shape = wayland.Shape.of("i")
 
 /// `wl_output.scale`: output scaling properties
 ///
@@ -3945,7 +4093,7 @@ pub fn Output.send_done(o: Output) needs { wayland.Native } {
 ///
 /// - `factor`: scaling factor of output
 pub fn Output.send_scale(o: Output, factor: i32) needs { wayland.Native } {
-    o.resource.send_event(3, [.Int(factor)])
+    o.resource.send_words(3, OUTPUT_SCALE_SHAPE, [factor.to_u64()])
 }
 
 /// `wl_output.name`: name of this output
@@ -4022,9 +4170,12 @@ pub enum OutputRequest {
     Release
 }
 
+/// What the messages of a `wl_output` have as their interface.
+pub const OUTPUT_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_output")
+
 /// The request, if it is for a `wl_output`.
 pub fn OutputRequest.of(m: wayland.server.Request) -> Option<OutputRequest> {
-    if m.interface != "wl_output" { return .None }
+    if m.interface != OUTPUT_INTERFACE { return .None }
     match m.opcode {
         0 => .Some(.Release),
         _ => .None,
@@ -4079,13 +4230,16 @@ pub enum RegionRequest {
     Subtract { x: i32, y: i32, width: i32, height: i32 }
 }
 
+/// What the messages of a `wl_region` have as their interface.
+pub const REGION_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_region")
+
 /// The request, if it is for a `wl_region`.
 pub fn RegionRequest.of(m: wayland.server.Request) -> Option<RegionRequest> {
-    if m.interface != "wl_region" { return .None }
+    if m.interface != REGION_INTERFACE { return .None }
     match m.opcode {
         0 => .Some(.Destroy),
-        1 => .Some(.Add { x: m.args[0].int(), y: m.args[1].int(), width: m.args[2].int(), height: m.args[3].int() }),
-        2 => .Some(.Subtract { x: m.args[0].int(), y: m.args[1].int(), width: m.args[2].int(), height: m.args[3].int() }),
+        1 => .Some(.Add { x: m.args.int(0), y: m.args.int(1), width: m.args.int(2), height: m.args.int(3) }),
+        2 => .Some(.Subtract { x: m.args.int(0), y: m.args.int(1), width: m.args.int(2), height: m.args.int(3) }),
         _ => .None,
     }
 }
@@ -4183,12 +4337,15 @@ pub enum SubcompositorRequest {
     GetSubsurface { id: Subsurface, surface: Surface, parent: Surface }
 }
 
+/// What the messages of a `wl_subcompositor` have as their interface.
+pub const SUBCOMPOSITOR_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_subcompositor")
+
 /// The request, if it is for a `wl_subcompositor`.
 pub fn SubcompositorRequest.of(m: wayland.server.Request) -> Option<SubcompositorRequest> {
-    if m.interface != "wl_subcompositor" { return .None }
+    if m.interface != SUBCOMPOSITOR_INTERFACE { return .None }
     match m.opcode {
         0 => .Some(.Destroy),
-        1 => .Some(.GetSubsurface { id: Subsurface { resource: wayland.server.Resource { at: m.args[0].address() } }, surface: Surface { resource: wayland.server.Resource { at: m.args[1].address() } }, parent: Surface { resource: wayland.server.Resource { at: m.args[2].address() } } }),
+        1 => .Some(.GetSubsurface { id: Subsurface { resource: wayland.server.Resource { at: m.args.address(0) } }, surface: Surface { resource: wayland.server.Resource { at: m.args.address(1) } }, parent: Surface { resource: wayland.server.Resource { at: m.args.address(2) } } }),
         _ => .None,
     }
 }
@@ -4337,14 +4494,17 @@ pub enum SubsurfaceRequest {
     SetDesync
 }
 
+/// What the messages of a `wl_subsurface` have as their interface.
+pub const SUBSURFACE_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_subsurface")
+
 /// The request, if it is for a `wl_subsurface`.
 pub fn SubsurfaceRequest.of(m: wayland.server.Request) -> Option<SubsurfaceRequest> {
-    if m.interface != "wl_subsurface" { return .None }
+    if m.interface != SUBSURFACE_INTERFACE { return .None }
     match m.opcode {
         0 => .Some(.Destroy),
-        1 => .Some(.SetPosition { x: m.args[0].int(), y: m.args[1].int() }),
-        2 => .Some(.PlaceAbove { sibling: Surface { resource: wayland.server.Resource { at: m.args[0].address() } } }),
-        3 => .Some(.PlaceBelow { sibling: Surface { resource: wayland.server.Resource { at: m.args[0].address() } } }),
+        1 => .Some(.SetPosition { x: m.args.int(0), y: m.args.int(1) }),
+        2 => .Some(.PlaceAbove { sibling: Surface { resource: wayland.server.Resource { at: m.args.address(0) } } }),
+        3 => .Some(.PlaceBelow { sibling: Surface { resource: wayland.server.Resource { at: m.args.address(0) } } }),
         4 => .Some(.SetSync),
         5 => .Some(.SetDesync),
         _ => .None,
@@ -4443,13 +4603,16 @@ pub enum FixesRequest {
     AckGlobalRemove { registry: Registry, name: u32 }
 }
 
+/// What the messages of a `wl_fixes` have as their interface.
+pub const FIXES_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_fixes")
+
 /// The request, if it is for a `wl_fixes`.
 pub fn FixesRequest.of(m: wayland.server.Request) -> Option<FixesRequest> {
-    if m.interface != "wl_fixes" { return .None }
+    if m.interface != FIXES_INTERFACE { return .None }
     match m.opcode {
         0 => .Some(.Destroy),
-        1 => .Some(.DestroyRegistry { registry: Registry { resource: wayland.server.Resource { at: m.args[0].address() } } }),
-        2 => .Some(.AckGlobalRemove { registry: Registry { resource: wayland.server.Resource { at: m.args[0].address() } }, name: m.args[1].uint() }),
+        1 => .Some(.DestroyRegistry { registry: Registry { resource: wayland.server.Resource { at: m.args.address(0) } } }),
+        2 => .Some(.AckGlobalRemove { registry: Registry { resource: wayland.server.Resource { at: m.args.address(0) } }, name: m.args.uint(1) }),
         _ => .None,
     }
 }

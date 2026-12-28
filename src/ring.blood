@@ -16,19 +16,19 @@ pub const DEFAULT_BUFFER_SIZE: u64 = 4096
 /// `E2BIG`: the data does not fit a bounded buffer.
 pub const E2BIG: i32 = 7
 
-@inline(always) priv fn Ring.data(r: Ring) -> u64 needs { std.Unsafe } { load(r.at, 0) }
+@inline(always) pub fn Ring.data(r: Ring) -> u64 needs { std.Unsafe } { load(r.at, 0) }
 @inline(always) priv fn Ring.set_data(r: Ring, p: u64) needs { std.Unsafe } { store(r.at, 0, p) }
 @inline(always) pub fn Ring.head(r: Ring) -> u64 needs { std.Unsafe } { load(r.at, 8) }
-@inline(always) priv fn Ring.set_head(r: Ring, n: u64) needs { std.Unsafe } { store(r.at, 8, n) }
+@inline(always) pub fn Ring.set_head(r: Ring, n: u64) needs { std.Unsafe } { store(r.at, 8, n) }
 @inline(always) pub fn Ring.tail(r: Ring) -> u64 needs { std.Unsafe } { load(r.at, 16) }
 @inline(always) priv fn Ring.set_tail(r: Ring, n: u64) needs { std.Unsafe } { store(r.at, 16, n) }
-@inline(always) priv fn Ring.size_bits(r: Ring) -> u32 needs { std.Unsafe } { load(r.at, 24) }
+@inline(always) pub fn Ring.size_bits(r: Ring) -> u32 needs { std.Unsafe } { load(r.at, 24) }
 @inline(always) priv fn Ring.set_size_bits(r: Ring, bits: u32) needs { std.Unsafe } { store(r.at, 24, bits) }
 /// The size limit as a power of two, or 0 for none.
 @inline(always) priv fn Ring.max_size_bits(r: Ring) -> u32 needs { std.Unsafe } { load(r.at, 28) }
 @inline(always) pub fn Ring.set_max_size_bits(r: Ring, bits: u32) needs { std.Unsafe } { store(r.at, 28, bits) }
 
-@inline(always) priv fn Ring.capacity(r: Ring) -> u64 needs { std.Unsafe } { 1 << r.size_bits().to_u64() }
+@inline(always) pub fn Ring.capacity(r: Ring) -> u64 needs { std.Unsafe } { 1 << r.size_bits().to_u64() }
 @inline(always) priv fn Ring.wrap(r: Ring, i: u64) -> u64 needs { std.Unsafe } { i & (r.capacity() - 1) }
 
 /// How many bytes are waiting.
@@ -39,6 +39,14 @@ pub const E2BIG: i32 = 7
 @inline(always) pub fn Ring.produce(r: Ring, n: u64) needs { std.Unsafe } { r.set_head(r.head() + n) }
 /// Drops the `n` oldest bytes.
 @inline(always) pub fn Ring.consume(r: Ring, n: u64) needs { std.Unsafe } { r.set_tail(r.tail() + n) }
+
+/// Starts over at the front of the storage. The buffer must be empty. This keeps most messages in one
+/// piece.
+@inline(always)
+pub fn Ring.rewind(r: Ring) needs { std.Unsafe } {
+    r.set_head(0)
+    r.set_tail(0)
+}
 
 pub fn Ring.release(r: Ring) needs { std.Unsafe, C } { C.free(r.data()) }
 

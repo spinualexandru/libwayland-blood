@@ -39,6 +39,8 @@ pub const DISPLAY_ERROR_NO_MEMORY: u32 = 2
 /// implementation error in compositor
 pub const DISPLAY_ERROR_IMPLEMENTATION: u32 = 3
 
+priv const DISPLAY_SYNC_SHAPE: wayland.Shape = wayland.Shape.of("n")
+
 /// `wl_display.sync`: asynchronous roundtrip
 ///
 /// The sync request asks the server to emit the 'done' event
@@ -53,8 +55,10 @@ pub const DISPLAY_ERROR_IMPLEMENTATION: u32 = 3
 ///
 /// The callback_data passed in the callback is undefined and should be ignored.
 pub fn Display.sync(o: Display) -> Callback needs { std.Unsafe, wayland.C } {
-    Callback { proxy: o.proxy().send_request(0, [.NewId(0)]) }
+    Callback { proxy: o.proxy().send_words(0, DISPLAY_SYNC_SHAPE, [0]) }
 }
+
+priv const DISPLAY_GET_REGISTRY_SHAPE: wayland.Shape = wayland.Shape.of("n")
 
 /// `wl_display.get_registry`: get global registry object
 ///
@@ -68,7 +72,7 @@ pub fn Display.sync(o: Display) -> Callback needs { std.Unsafe, wayland.C } {
 /// Therefore, clients should invoke get_registry as infrequently as
 /// possible to avoid wasting memory.
 pub fn Display.get_registry(o: Display) -> Registry needs { std.Unsafe, wayland.C } {
-    Registry { proxy: o.proxy().send_request(1, [.NewId(0)]) }
+    Registry { proxy: o.proxy().send_words(1, DISPLAY_GET_REGISTRY_SHAPE, [0]) }
 }
 
 /// `wl_registry`: global registry object
@@ -146,12 +150,15 @@ pub enum RegistryEvent {
     GlobalRemove { name: u32 }
 }
 
+/// What the messages of a `wl_registry` have as their interface.
+pub const REGISTRY_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_registry")
+
 /// The event, if it is for a `wl_registry`.
 pub fn RegistryEvent.of(m: wayland.client.Event) -> Option<RegistryEvent> {
-    if m.interface != "wl_registry" { return .None }
+    if m.interface != REGISTRY_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.Global { name: m.args[0].uint(), interface: m.args[1].text() ?? "", version: m.args[2].uint() }),
-        1 => .Some(.GlobalRemove { name: m.args[0].uint() }),
+        0 => .Some(.Global { name: m.args.uint(0), interface: m.args.text(1) ?? "", version: m.args.uint(2) }),
+        1 => .Some(.GlobalRemove { name: m.args.uint(0) }),
         _ => .None,
     }
 }
@@ -186,11 +193,14 @@ pub enum CallbackEvent {
     Done { callback_data: u32 }
 }
 
+/// What the messages of a `wl_callback` have as their interface.
+pub const CALLBACK_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_callback")
+
 /// The event, if it is for a `wl_callback`.
 pub fn CallbackEvent.of(m: wayland.client.Event) -> Option<CallbackEvent> {
-    if m.interface != "wl_callback" { return .None }
+    if m.interface != CALLBACK_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.Done { callback_data: m.args[0].uint() }),
+        0 => .Some(.Done { callback_data: m.args.uint(0) }),
         _ => .None,
     }
 }
@@ -216,19 +226,25 @@ pub fn Compositor.bind(registry: Registry, name: u32, version: u32) -> Composito
     Compositor { proxy: registry.bind(name, Compositor.interface(), version) }
 }
 
+priv const COMPOSITOR_CREATE_SURFACE_SHAPE: wayland.Shape = wayland.Shape.of("n")
+
 /// `wl_compositor.create_surface`: create new surface
 ///
 /// Ask the compositor to create a new surface.
 pub fn Compositor.create_surface(o: Compositor) -> Surface needs { std.Unsafe, wayland.C } {
-    Surface { proxy: o.proxy.send_request(0, [.NewId(0)]) }
+    Surface { proxy: o.proxy.send_words(0, COMPOSITOR_CREATE_SURFACE_SHAPE, [0]) }
 }
+
+priv const COMPOSITOR_CREATE_REGION_SHAPE: wayland.Shape = wayland.Shape.of("n")
 
 /// `wl_compositor.create_region`: create new region
 ///
 /// Ask the compositor to create a new region.
 pub fn Compositor.create_region(o: Compositor) -> Region needs { std.Unsafe, wayland.C } {
-    Region { proxy: o.proxy.send_request(1, [.NewId(0)]) }
+    Region { proxy: o.proxy.send_words(1, COMPOSITOR_CREATE_REGION_SHAPE, [0]) }
 }
+
+priv const COMPOSITOR_RELEASE_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `wl_compositor.release`: destroy wl_compositor
 ///
@@ -236,7 +252,7 @@ pub fn Compositor.create_region(o: Compositor) -> Region needs { std.Unsafe, way
 ///
 /// Since version 7.
 pub fn Compositor.release(o: Compositor) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(2, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(2, COMPOSITOR_RELEASE_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
 
 /// Destroys the object here. The server does not hear of it.
@@ -268,6 +284,8 @@ pub fn ShmPool.interface() -> wayland.Interface needs { std.Unsafe, wayland.C } 
 /// The object at this address, or nothing if it is 0.
 pub fn ShmPool.from_address(at: u64) -> Option<ShmPool> { if at == 0 { .None } else { .Some(ShmPool { proxy: wayland.client.Proxy { at } }) } }
 
+priv const SHM_POOL_CREATE_BUFFER_SHAPE: wayland.Shape = wayland.Shape.of("niiiiu")
+
 /// `wl_shm_pool.create_buffer`: create a buffer from the pool
 ///
 /// Create a wl_buffer object from the pool.
@@ -288,8 +306,10 @@ pub fn ShmPool.from_address(at: u64) -> Option<ShmPool> { if at == 0 { .None } e
 /// - `stride`: number of bytes from the beginning of one row to the beginning of the next row
 /// - `format`: buffer pixel format (`SHM_FORMAT_*`)
 pub fn ShmPool.create_buffer(o: ShmPool, offset: i32, width: i32, height: i32, stride: i32, format: u32) -> Buffer needs { std.Unsafe, wayland.C } {
-    Buffer { proxy: o.proxy.send_request(0, [.NewId(0), .Int(offset), .Int(width), .Int(height), .Int(stride), .Uint(format)]) }
+    Buffer { proxy: o.proxy.send_words(0, SHM_POOL_CREATE_BUFFER_SHAPE, [0, offset.to_u64(), width.to_u64(), height.to_u64(), stride.to_u64(), format.to_u64()]) }
 }
+
+priv const SHM_POOL_DESTROY_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `wl_shm_pool.destroy`: destroy the pool
 ///
@@ -299,8 +319,10 @@ pub fn ShmPool.create_buffer(o: ShmPool, offset: i32, width: i32, height: i32, s
 /// buffers that have been created from this pool
 /// are gone.
 pub fn ShmPool.destroy(o: ShmPool) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(1, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(1, SHM_POOL_DESTROY_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
+
+priv const SHM_POOL_RESIZE_SHAPE: wayland.Shape = wayland.Shape.of("i")
 
 /// `wl_shm_pool.resize`: change the size of the pool mapping
 ///
@@ -317,7 +339,7 @@ pub fn ShmPool.destroy(o: ShmPool) needs { std.Unsafe, wayland.C } {
 ///
 /// - `size`: new size of the pool, in bytes
 pub fn ShmPool.resize(o: ShmPool, size: i32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(2, [.Int(size)])
+    let _ = o.proxy.send_words(2, SHM_POOL_RESIZE_SHAPE, [size.to_u64()])
 }
 
 // `wl_shm.error`: wl_shm error values
@@ -670,6 +692,8 @@ pub fn Shm.create_pool(o: Shm, fd: i32, size: i32) -> ShmPool needs { std.Unsafe
     ShmPool { proxy: o.proxy.send_request(0, [.NewId(0), .Fd(fd), .Int(size)]) }
 }
 
+priv const SHM_RELEASE_SHAPE: wayland.Shape = wayland.Shape.of("")
+
 /// `wl_shm.release`: release the shm object
 ///
 /// Using this request a client can tell the server that it is not going to
@@ -679,7 +703,7 @@ pub fn Shm.create_pool(o: Shm, fd: i32, size: i32) -> ShmPool needs { std.Unsafe
 ///
 /// Since version 2.
 pub fn Shm.release(o: Shm) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(1, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(1, SHM_RELEASE_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
 
 /// Destroys the object here. The server does not hear of it.
@@ -702,11 +726,14 @@ pub enum ShmEvent {
     Format { format: u32 }
 }
 
+/// What the messages of a `wl_shm` have as their interface.
+pub const SHM_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_shm")
+
 /// The event, if it is for a `wl_shm`.
 pub fn ShmEvent.of(m: wayland.client.Event) -> Option<ShmEvent> {
-    if m.interface != "wl_shm" { return .None }
+    if m.interface != SHM_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.Format { format: m.args[0].uint() }),
+        0 => .Some(.Format { format: m.args.uint(0) }),
         _ => .None,
     }
 }
@@ -737,6 +764,8 @@ pub fn Buffer.interface() -> wayland.Interface needs { std.Unsafe, wayland.C } {
 /// The object at this address, or nothing if it is 0.
 pub fn Buffer.from_address(at: u64) -> Option<Buffer> { if at == 0 { .None } else { .Some(Buffer { proxy: wayland.client.Proxy { at } }) } }
 
+priv const BUFFER_DESTROY_SHAPE: wayland.Shape = wayland.Shape.of("")
+
 /// `wl_buffer.destroy`: destroy a buffer
 ///
 /// Destroy a buffer. If and how you need to release the backing
@@ -744,7 +773,7 @@ pub fn Buffer.from_address(at: u64) -> Option<Buffer> { if at == 0 { .None } els
 ///
 /// For possible side-effects to a surface, see wl_surface.attach.
 pub fn Buffer.destroy(o: Buffer) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(0, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(0, BUFFER_DESTROY_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
 
 /// What the server says about a `wl_buffer`.
@@ -769,9 +798,12 @@ pub enum BufferEvent {
     Release
 }
 
+/// What the messages of a `wl_buffer` have as their interface.
+pub const BUFFER_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_buffer")
+
 /// The event, if it is for a `wl_buffer`.
 pub fn BufferEvent.of(m: wayland.client.Event) -> Option<BufferEvent> {
-    if m.interface != "wl_buffer" { return .None }
+    if m.interface != BUFFER_INTERFACE { return .None }
     match m.opcode {
         0 => .Some(.Release),
         _ => .None,
@@ -857,12 +889,16 @@ pub fn DataOffer.receive(o: DataOffer, mime_type: str, fd: i32) needs { std.Unsa
     let _ = o.proxy.send_request(1, [.Text(.Some(mime_type.clone())), .Fd(fd)])
 }
 
+priv const DATA_OFFER_DESTROY_SHAPE: wayland.Shape = wayland.Shape.of("")
+
 /// `wl_data_offer.destroy`: destroy data offer
 ///
 /// Destroy the data offer.
 pub fn DataOffer.destroy(o: DataOffer) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(2, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(2, DATA_OFFER_DESTROY_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
+
+priv const DATA_OFFER_FINISH_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `wl_data_offer.finish`: the offer will no longer be used
 ///
@@ -883,8 +919,10 @@ pub fn DataOffer.destroy(o: DataOffer) needs { std.Unsafe, wayland.C } {
 ///
 /// Since version 3.
 pub fn DataOffer.finish(o: DataOffer) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(3, [])
+    let _ = o.proxy.send_words(3, DATA_OFFER_FINISH_SHAPE, [])
 }
+
+priv const DATA_OFFER_SET_ACTIONS_SHAPE: wayland.Shape = wayland.Shape.of("uu")
 
 /// `wl_data_offer.set_actions`: set the available/preferred drag-and-drop actions
 ///
@@ -925,7 +963,7 @@ pub fn DataOffer.finish(o: DataOffer) needs { std.Unsafe, wayland.C } {
 /// - `dnd_actions`: actions supported by the destination client (`DATA_DEVICE_MANAGER_DND_ACTION_*`)
 /// - `preferred_action`: action preferred by the destination client (`DATA_DEVICE_MANAGER_DND_ACTION_*`)
 pub fn DataOffer.set_actions(o: DataOffer, dnd_actions: u32, preferred_action: u32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(4, [.Uint(dnd_actions), .Uint(preferred_action)])
+    let _ = o.proxy.send_words(4, DATA_OFFER_SET_ACTIONS_SHAPE, [dnd_actions.to_u64(), preferred_action.to_u64()])
 }
 
 /// What the server says about a `wl_data_offer`.
@@ -992,13 +1030,16 @@ pub enum DataOfferEvent {
     Action { dnd_action: u32 }
 }
 
+/// What the messages of a `wl_data_offer` have as their interface.
+pub const DATA_OFFER_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_data_offer")
+
 /// The event, if it is for a `wl_data_offer`.
 pub fn DataOfferEvent.of(m: wayland.client.Event) -> Option<DataOfferEvent> {
-    if m.interface != "wl_data_offer" { return .None }
+    if m.interface != DATA_OFFER_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.Offer { mime_type: m.args[0].text() ?? "" }),
-        1 => .Some(.SourceActions { source_actions: m.args[0].uint() }),
-        2 => .Some(.Action { dnd_action: m.args[0].uint() }),
+        0 => .Some(.Offer { mime_type: m.args.text(0) ?? "" }),
+        1 => .Some(.SourceActions { source_actions: m.args.uint(0) }),
+        2 => .Some(.Action { dnd_action: m.args.uint(0) }),
         _ => .None,
     }
 }
@@ -1040,12 +1081,16 @@ pub fn DataSource.offer(o: DataSource, mime_type: str) needs { std.Unsafe, wayla
     let _ = o.proxy.send_request(0, [.Text(.Some(mime_type.clone()))])
 }
 
+priv const DATA_SOURCE_DESTROY_SHAPE: wayland.Shape = wayland.Shape.of("")
+
 /// `wl_data_source.destroy`: destroy the data source
 ///
 /// Destroy the data source.
 pub fn DataSource.destroy(o: DataSource) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(1, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(1, DATA_SOURCE_DESTROY_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
+
+priv const DATA_SOURCE_SET_ACTIONS_SHAPE: wayland.Shape = wayland.Shape.of("u")
 
 /// `wl_data_source.set_actions`: set the available drag-and-drop actions
 ///
@@ -1067,7 +1112,7 @@ pub fn DataSource.destroy(o: DataSource) needs { std.Unsafe, wayland.C } {
 ///
 /// - `dnd_actions`: actions supported by the data source (`DATA_DEVICE_MANAGER_DND_ACTION_*`)
 pub fn DataSource.set_actions(o: DataSource, dnd_actions: u32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(2, [.Uint(dnd_actions)])
+    let _ = o.proxy.send_words(2, DATA_SOURCE_SET_ACTIONS_SHAPE, [dnd_actions.to_u64()])
 }
 
 /// What the server says about a `wl_data_source`.
@@ -1172,16 +1217,19 @@ pub enum DataSourceEvent {
     Action { dnd_action: u32 }
 }
 
+/// What the messages of a `wl_data_source` have as their interface.
+pub const DATA_SOURCE_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_data_source")
+
 /// The event, if it is for a `wl_data_source`.
 pub fn DataSourceEvent.of(m: wayland.client.Event) -> Option<DataSourceEvent> {
-    if m.interface != "wl_data_source" { return .None }
+    if m.interface != DATA_SOURCE_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.Target { mime_type: m.args[0].text() }),
-        1 => .Some(.Send { mime_type: m.args[0].text() ?? "", fd: m.args[1].fd() }),
+        0 => .Some(.Target { mime_type: m.args.text(0) }),
+        1 => .Some(.Send { mime_type: m.args.text(0) ?? "", fd: m.args.fd(1) }),
         2 => .Some(.Cancelled),
         3 => .Some(.DndDropPerformed),
         4 => .Some(.DndFinished),
-        5 => .Some(.Action { dnd_action: m.args[0].uint() }),
+        5 => .Some(.Action { dnd_action: m.args.uint(0) }),
         _ => .None,
     }
 }
@@ -1209,6 +1257,8 @@ pub fn DataDevice.interface() -> wayland.Interface needs { std.Unsafe, wayland.C
 
 /// The object at this address, or nothing if it is 0.
 pub fn DataDevice.from_address(at: u64) -> Option<DataDevice> { if at == 0 { .None } else { .Some(DataDevice { proxy: wayland.client.Proxy { at } }) } }
+
+priv const DATA_DEVICE_START_DRAG_SHAPE: wayland.Shape = wayland.Shape.of("?oo?ou")
 
 /// `wl_data_device.start_drag`: start drag-and-drop operation
 ///
@@ -1247,8 +1297,10 @@ pub fn DataDevice.from_address(at: u64) -> Option<DataDevice> { if at == 0 { .No
 /// - `icon`: drag-and-drop icon surface
 /// - `serial`: serial number of the implicit grab on the origin
 pub fn DataDevice.start_drag(o: DataDevice, source: Option<DataSource>, origin: Surface, icon: Option<Surface>, serial: u32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(0, [.Object(if source is .Some(object) { object.proxy.at } else { 0 }), .Object(origin.proxy.at), .Object(if icon is .Some(object) { object.proxy.at } else { 0 }), .Uint(serial)])
+    let _ = o.proxy.send_words(0, DATA_DEVICE_START_DRAG_SHAPE, [if source is .Some(object) { object.proxy.at } else { 0 }, origin.proxy.at, if icon is .Some(object) { object.proxy.at } else { 0 }, serial.to_u64()])
 }
+
+priv const DATA_DEVICE_SET_SELECTION_SHAPE: wayland.Shape = wayland.Shape.of("?ou")
 
 /// `wl_data_device.set_selection`: copy data to the selection
 ///
@@ -1264,8 +1316,10 @@ pub fn DataDevice.start_drag(o: DataDevice, source: Option<DataSource>, origin: 
 /// - `source`: data source for the selection
 /// - `serial`: serial number of the event that triggered this request
 pub fn DataDevice.set_selection(o: DataDevice, source: Option<DataSource>, serial: u32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(1, [.Object(if source is .Some(object) { object.proxy.at } else { 0 }), .Uint(serial)])
+    let _ = o.proxy.send_words(1, DATA_DEVICE_SET_SELECTION_SHAPE, [if source is .Some(object) { object.proxy.at } else { 0 }, serial.to_u64()])
 }
+
+priv const DATA_DEVICE_RELEASE_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `wl_data_device.release`: destroy data device
 ///
@@ -1273,7 +1327,7 @@ pub fn DataDevice.set_selection(o: DataDevice, source: Option<DataSource>, seria
 ///
 /// Since version 2.
 pub fn DataDevice.release(o: DataDevice) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(2, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(2, DATA_DEVICE_RELEASE_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
 
 /// Destroys the object here. The server does not hear of it.
@@ -1359,16 +1413,19 @@ pub enum DataDeviceEvent {
     Selection { id: Option<DataOffer> }
 }
 
+/// What the messages of a `wl_data_device` have as their interface.
+pub const DATA_DEVICE_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_data_device")
+
 /// The event, if it is for a `wl_data_device`.
 pub fn DataDeviceEvent.of(m: wayland.client.Event) -> Option<DataDeviceEvent> {
-    if m.interface != "wl_data_device" { return .None }
+    if m.interface != DATA_DEVICE_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.DataOffer { id: DataOffer { proxy: wayland.client.Proxy { at: m.args[0].address() } } }),
-        1 => .Some(.Enter { serial: m.args[0].uint(), surface: Surface.from_address(m.args[1].address()), x: m.args[2].fixed(), y: m.args[3].fixed(), id: DataOffer.from_address(m.args[4].address()) }),
+        0 => .Some(.DataOffer { id: DataOffer { proxy: wayland.client.Proxy { at: m.args.address(0) } } }),
+        1 => .Some(.Enter { serial: m.args.uint(0), surface: Surface.from_address(m.args.address(1)), x: m.args.fixed(2), y: m.args.fixed(3), id: DataOffer.from_address(m.args.address(4)) }),
         2 => .Some(.Leave),
-        3 => .Some(.Motion { time: m.args[0].uint(), x: m.args[1].fixed(), y: m.args[2].fixed() }),
+        3 => .Some(.Motion { time: m.args.uint(0), x: m.args.fixed(1), y: m.args.fixed(2) }),
         4 => .Some(.Drop),
-        5 => .Some(.Selection { id: DataOffer.from_address(m.args[0].address()) }),
+        5 => .Some(.Selection { id: DataOffer.from_address(m.args.address(0)) }),
         _ => .None,
     }
 }
@@ -1435,12 +1492,16 @@ pub fn DataDeviceManager.bind(registry: Registry, name: u32, version: u32) -> Da
     DataDeviceManager { proxy: registry.bind(name, DataDeviceManager.interface(), version) }
 }
 
+priv const DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE_SHAPE: wayland.Shape = wayland.Shape.of("n")
+
 /// `wl_data_device_manager.create_data_source`: create a new data source
 ///
 /// Create a new data source.
 pub fn DataDeviceManager.create_data_source(o: DataDeviceManager) -> DataSource needs { std.Unsafe, wayland.C } {
-    DataSource { proxy: o.proxy.send_request(0, [.NewId(0)]) }
+    DataSource { proxy: o.proxy.send_words(0, DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE_SHAPE, [0]) }
 }
+
+priv const DATA_DEVICE_MANAGER_GET_DATA_DEVICE_SHAPE: wayland.Shape = wayland.Shape.of("no")
 
 /// `wl_data_device_manager.get_data_device`: create a new data device
 ///
@@ -1448,8 +1509,10 @@ pub fn DataDeviceManager.create_data_source(o: DataDeviceManager) -> DataSource 
 ///
 /// - `seat`: seat associated with the data device
 pub fn DataDeviceManager.get_data_device(o: DataDeviceManager, seat: Seat) -> DataDevice needs { std.Unsafe, wayland.C } {
-    DataDevice { proxy: o.proxy.send_request(1, [.NewId(0), .Object(seat.proxy.at)]) }
+    DataDevice { proxy: o.proxy.send_words(1, DATA_DEVICE_MANAGER_GET_DATA_DEVICE_SHAPE, [0, seat.proxy.at]) }
 }
+
+priv const DATA_DEVICE_MANAGER_RELEASE_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `wl_data_device_manager.release`: destroy wl_data_device_manager
 ///
@@ -1458,7 +1521,7 @@ pub fn DataDeviceManager.get_data_device(o: DataDeviceManager, seat: Seat) -> Da
 ///
 /// Since version 4.
 pub fn DataDeviceManager.release(o: DataDeviceManager) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(2, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(2, DATA_DEVICE_MANAGER_RELEASE_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
 
 /// Destroys the object here. The server does not hear of it.
@@ -1493,6 +1556,8 @@ pub fn Shell.bind(registry: Registry, name: u32, version: u32) -> Shell needs { 
     Shell { proxy: registry.bind(name, Shell.interface(), version) }
 }
 
+priv const SHELL_GET_SHELL_SURFACE_SHAPE: wayland.Shape = wayland.Shape.of("no")
+
 /// `wl_shell.get_shell_surface`: create a shell surface from a surface
 ///
 /// Create a shell surface for an existing surface. This gives
@@ -1503,7 +1568,7 @@ pub fn Shell.bind(registry: Registry, name: u32, version: u32) -> Shell needs { 
 ///
 /// - `surface`: surface to be given the shell surface role
 pub fn Shell.get_shell_surface(o: Shell, surface: Surface) -> ShellSurface needs { std.Unsafe, wayland.C } {
-    ShellSurface { proxy: o.proxy.send_request(0, [.NewId(0), .Object(surface.proxy.at)]) }
+    ShellSurface { proxy: o.proxy.send_words(0, SHELL_GET_SHELL_SURFACE_SHAPE, [0, surface.proxy.at]) }
 }
 
 /// Destroys the object here. The server does not hear of it.
@@ -1577,6 +1642,8 @@ pub fn ShellSurface.interface() -> wayland.Interface needs { std.Unsafe, wayland
 /// The object at this address, or nothing if it is 0.
 pub fn ShellSurface.from_address(at: u64) -> Option<ShellSurface> { if at == 0 { .None } else { .Some(ShellSurface { proxy: wayland.client.Proxy { at } }) } }
 
+priv const SHELL_SURFACE_PONG_SHAPE: wayland.Shape = wayland.Shape.of("u")
+
 /// `wl_shell_surface.pong`: respond to a ping event
 ///
 /// A client must respond to a ping event with a pong request or
@@ -1584,8 +1651,10 @@ pub fn ShellSurface.from_address(at: u64) -> Option<ShellSurface> { if at == 0 {
 ///
 /// - `serial`: serial number of the ping event
 pub fn ShellSurface.pong(o: ShellSurface, serial: u32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(0, [.Uint(serial)])
+    let _ = o.proxy.send_words(0, SHELL_SURFACE_PONG_SHAPE, [serial.to_u64()])
 }
+
+priv const SHELL_SURFACE_MOVE_SHAPE: wayland.Shape = wayland.Shape.of("ou")
 
 /// `wl_shell_surface.move`: start an interactive move
 ///
@@ -1598,8 +1667,10 @@ pub fn ShellSurface.pong(o: ShellSurface, serial: u32) needs { std.Unsafe, wayla
 /// - `seat`: seat whose pointer is used
 /// - `serial`: serial number of the implicit grab on the pointer
 pub fn ShellSurface.r#move(o: ShellSurface, seat: Seat, serial: u32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(1, [.Object(seat.proxy.at), .Uint(serial)])
+    let _ = o.proxy.send_words(1, SHELL_SURFACE_MOVE_SHAPE, [seat.proxy.at, serial.to_u64()])
 }
+
+priv const SHELL_SURFACE_RESIZE_SHAPE: wayland.Shape = wayland.Shape.of("ouu")
 
 /// `wl_shell_surface.resize`: start an interactive resize
 ///
@@ -1613,8 +1684,10 @@ pub fn ShellSurface.r#move(o: ShellSurface, seat: Seat, serial: u32) needs { std
 /// - `serial`: serial number of the implicit grab on the pointer
 /// - `edges`: which edge or corner is being dragged (`SHELL_SURFACE_RESIZE_*`)
 pub fn ShellSurface.resize(o: ShellSurface, seat: Seat, serial: u32, edges: u32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(2, [.Object(seat.proxy.at), .Uint(serial), .Uint(edges)])
+    let _ = o.proxy.send_words(2, SHELL_SURFACE_RESIZE_SHAPE, [seat.proxy.at, serial.to_u64(), edges.to_u64()])
 }
+
+priv const SHELL_SURFACE_SET_TOPLEVEL_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `wl_shell_surface.set_toplevel`: make the surface a toplevel surface
 ///
@@ -1622,8 +1695,10 @@ pub fn ShellSurface.resize(o: ShellSurface, seat: Seat, serial: u32, edges: u32)
 ///
 /// A toplevel surface is not fullscreen, maximized or transient.
 pub fn ShellSurface.set_toplevel(o: ShellSurface) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(3, [])
+    let _ = o.proxy.send_words(3, SHELL_SURFACE_SET_TOPLEVEL_SHAPE, [])
 }
+
+priv const SHELL_SURFACE_SET_TRANSIENT_SHAPE: wayland.Shape = wayland.Shape.of("oiiu")
 
 /// `wl_shell_surface.set_transient`: make the surface a transient surface
 ///
@@ -1640,8 +1715,10 @@ pub fn ShellSurface.set_toplevel(o: ShellSurface) needs { std.Unsafe, wayland.C 
 /// - `y`: surface-local y coordinate
 /// - `flags`: transient surface behavior (`SHELL_SURFACE_TRANSIENT_*`)
 pub fn ShellSurface.set_transient(o: ShellSurface, parent: Surface, x: i32, y: i32, flags: u32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(4, [.Object(parent.proxy.at), .Int(x), .Int(y), .Uint(flags)])
+    let _ = o.proxy.send_words(4, SHELL_SURFACE_SET_TRANSIENT_SHAPE, [parent.proxy.at, x.to_u64(), y.to_u64(), flags.to_u64()])
 }
+
+priv const SHELL_SURFACE_SET_FULLSCREEN_SHAPE: wayland.Shape = wayland.Shape.of("uu?o")
 
 /// `wl_shell_surface.set_fullscreen`: make the surface a fullscreen surface
 ///
@@ -1683,8 +1760,10 @@ pub fn ShellSurface.set_transient(o: ShellSurface, parent: Surface, x: i32, y: i
 /// - `framerate`: framerate in mHz
 /// - `output`: output on which the surface is to be fullscreen
 pub fn ShellSurface.set_fullscreen(o: ShellSurface, method: u32, framerate: u32, output: Option<Output>) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(5, [.Uint(method), .Uint(framerate), .Object(if output is .Some(object) { object.proxy.at } else { 0 })])
+    let _ = o.proxy.send_words(5, SHELL_SURFACE_SET_FULLSCREEN_SHAPE, [method.to_u64(), framerate.to_u64(), if output is .Some(object) { object.proxy.at } else { 0 }])
 }
+
+priv const SHELL_SURFACE_SET_POPUP_SHAPE: wayland.Shape = wayland.Shape.of("ouoiiu")
 
 /// `wl_shell_surface.set_popup`: make the surface a popup surface
 ///
@@ -1715,8 +1794,10 @@ pub fn ShellSurface.set_fullscreen(o: ShellSurface, method: u32, framerate: u32,
 /// - `y`: surface-local y coordinate
 /// - `flags`: transient surface behavior (`SHELL_SURFACE_TRANSIENT_*`)
 pub fn ShellSurface.set_popup(o: ShellSurface, seat: Seat, serial: u32, parent: Surface, x: i32, y: i32, flags: u32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(6, [.Object(seat.proxy.at), .Uint(serial), .Object(parent.proxy.at), .Int(x), .Int(y), .Uint(flags)])
+    let _ = o.proxy.send_words(6, SHELL_SURFACE_SET_POPUP_SHAPE, [seat.proxy.at, serial.to_u64(), parent.proxy.at, x.to_u64(), y.to_u64(), flags.to_u64()])
 }
+
+priv const SHELL_SURFACE_SET_MAXIMIZED_SHAPE: wayland.Shape = wayland.Shape.of("?o")
 
 /// `wl_shell_surface.set_maximized`: make the surface a maximized surface
 ///
@@ -1741,7 +1822,7 @@ pub fn ShellSurface.set_popup(o: ShellSurface, seat: Seat, serial: u32, parent: 
 ///
 /// - `output`: output on which the surface is to be maximized
 pub fn ShellSurface.set_maximized(o: ShellSurface, output: Option<Output>) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(7, [.Object(if output is .Some(object) { object.proxy.at } else { 0 })])
+    let _ = o.proxy.send_words(7, SHELL_SURFACE_SET_MAXIMIZED_SHAPE, [if output is .Some(object) { object.proxy.at } else { 0 }])
 }
 
 /// `wl_shell_surface.set_title`: set surface title
@@ -1818,12 +1899,15 @@ pub enum ShellSurfaceEvent {
     PopupDone
 }
 
+/// What the messages of a `wl_shell_surface` have as their interface.
+pub const SHELL_SURFACE_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_shell_surface")
+
 /// The event, if it is for a `wl_shell_surface`.
 pub fn ShellSurfaceEvent.of(m: wayland.client.Event) -> Option<ShellSurfaceEvent> {
-    if m.interface != "wl_shell_surface" { return .None }
+    if m.interface != SHELL_SURFACE_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.Ping { serial: m.args[0].uint() }),
-        1 => .Some(.Configure { edges: m.args[0].uint(), width: m.args[1].int(), height: m.args[2].int() }),
+        0 => .Some(.Ping { serial: m.args.uint(0) }),
+        1 => .Some(.Configure { edges: m.args.uint(0), width: m.args.int(1), height: m.args.int(2) }),
         2 => .Some(.PopupDone),
         _ => .None,
     }
@@ -1906,12 +1990,16 @@ pub fn Surface.interface() -> wayland.Interface needs { std.Unsafe, wayland.C } 
 /// The object at this address, or nothing if it is 0.
 pub fn Surface.from_address(at: u64) -> Option<Surface> { if at == 0 { .None } else { .Some(Surface { proxy: wayland.client.Proxy { at } }) } }
 
+priv const SURFACE_DESTROY_SHAPE: wayland.Shape = wayland.Shape.of("")
+
 /// `wl_surface.destroy`: delete surface
 ///
 /// Deletes the surface and invalidates its object ID.
 pub fn Surface.destroy(o: Surface) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(0, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(0, SURFACE_DESTROY_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
+
+priv const SURFACE_ATTACH_SHAPE: wayland.Shape = wayland.Shape.of("?oii")
 
 /// `wl_surface.attach`: set the surface contents
 ///
@@ -1987,8 +2075,10 @@ pub fn Surface.destroy(o: Surface) needs { std.Unsafe, wayland.C } {
 /// - `x`: surface-local x coordinate
 /// - `y`: surface-local y coordinate
 pub fn Surface.attach(o: Surface, buffer: Option<Buffer>, x: i32, y: i32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(1, [.Object(if buffer is .Some(object) { object.proxy.at } else { 0 }), .Int(x), .Int(y)])
+    let _ = o.proxy.send_words(1, SURFACE_ATTACH_SHAPE, [if buffer is .Some(object) { object.proxy.at } else { 0 }, x.to_u64(), y.to_u64()])
 }
+
+priv const SURFACE_DAMAGE_SHAPE: wayland.Shape = wayland.Shape.of("iiii")
 
 /// `wl_surface.damage`: mark part of the surface damaged
 ///
@@ -2019,8 +2109,10 @@ pub fn Surface.attach(o: Surface, buffer: Option<Buffer>, x: i32, y: i32) needs 
 /// - `width`: width of damage rectangle
 /// - `height`: height of damage rectangle
 pub fn Surface.damage(o: Surface, x: i32, y: i32, width: i32, height: i32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(2, [.Int(x), .Int(y), .Int(width), .Int(height)])
+    let _ = o.proxy.send_words(2, SURFACE_DAMAGE_SHAPE, [x.to_u64(), y.to_u64(), width.to_u64(), height.to_u64()])
 }
+
+priv const SURFACE_FRAME_SHAPE: wayland.Shape = wayland.Shape.of("n")
 
 /// `wl_surface.frame`: request a frame throttling hint
 ///
@@ -2057,8 +2149,10 @@ pub fn Surface.damage(o: Surface, x: i32, y: i32, width: i32, height: i32) needs
 /// The callback_data passed in the callback is the current time, in
 /// milliseconds, with an undefined base.
 pub fn Surface.frame(o: Surface) -> Callback needs { std.Unsafe, wayland.C } {
-    Callback { proxy: o.proxy.send_request(3, [.NewId(0)]) }
+    Callback { proxy: o.proxy.send_words(3, SURFACE_FRAME_SHAPE, [0]) }
 }
+
+priv const SURFACE_SET_OPAQUE_REGION_SHAPE: wayland.Shape = wayland.Shape.of("?o")
 
 /// `wl_surface.set_opaque_region`: set opaque region
 ///
@@ -2089,8 +2183,10 @@ pub fn Surface.frame(o: Surface) -> Callback needs { std.Unsafe, wayland.C } {
 ///
 /// - `region`: opaque region of the surface
 pub fn Surface.set_opaque_region(o: Surface, r#region: Option<Region>) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(4, [.Object(if r#region is .Some(object) { object.proxy.at } else { 0 })])
+    let _ = o.proxy.send_words(4, SURFACE_SET_OPAQUE_REGION_SHAPE, [if r#region is .Some(object) { object.proxy.at } else { 0 }])
 }
+
+priv const SURFACE_SET_INPUT_REGION_SHAPE: wayland.Shape = wayland.Shape.of("?o")
 
 /// `wl_surface.set_input_region`: set input region
 ///
@@ -2119,8 +2215,10 @@ pub fn Surface.set_opaque_region(o: Surface, r#region: Option<Region>) needs { s
 ///
 /// - `region`: input region of the surface
 pub fn Surface.set_input_region(o: Surface, r#region: Option<Region>) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(5, [.Object(if r#region is .Some(object) { object.proxy.at } else { 0 })])
+    let _ = o.proxy.send_words(5, SURFACE_SET_INPUT_REGION_SHAPE, [if r#region is .Some(object) { object.proxy.at } else { 0 }])
 }
+
+priv const SURFACE_COMMIT_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `wl_surface.commit`: commit pending surface state
 ///
@@ -2171,8 +2269,10 @@ pub fn Surface.set_input_region(o: Surface, r#region: Option<Region>) needs { st
 /// there is no newly attached wl_buffer, the coordinates are relative to
 /// the previous content update.
 pub fn Surface.commit(o: Surface) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(6, [])
+    let _ = o.proxy.send_words(6, SURFACE_COMMIT_SHAPE, [])
 }
+
+priv const SURFACE_SET_BUFFER_TRANSFORM_SHAPE: wayland.Shape = wayland.Shape.of("i")
 
 /// `wl_surface.set_buffer_transform`: sets the buffer transformation
 ///
@@ -2212,8 +2312,10 @@ pub fn Surface.commit(o: Surface) needs { std.Unsafe, wayland.C } {
 ///
 /// - `transform`: transform for interpreting buffer contents (`OUTPUT_TRANSFORM_*`)
 pub fn Surface.set_buffer_transform(o: Surface, transform: i32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(7, [.Int(transform)])
+    let _ = o.proxy.send_words(7, SURFACE_SET_BUFFER_TRANSFORM_SHAPE, [transform.to_u64()])
 }
+
+priv const SURFACE_SET_BUFFER_SCALE_SHAPE: wayland.Shape = wayland.Shape.of("i")
 
 /// `wl_surface.set_buffer_scale`: sets the buffer scaling factor
 ///
@@ -2245,8 +2347,10 @@ pub fn Surface.set_buffer_transform(o: Surface, transform: i32) needs { std.Unsa
 ///
 /// - `scale`: scale for interpreting buffer contents
 pub fn Surface.set_buffer_scale(o: Surface, scale: i32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(8, [.Int(scale)])
+    let _ = o.proxy.send_words(8, SURFACE_SET_BUFFER_SCALE_SHAPE, [scale.to_u64()])
 }
+
+priv const SURFACE_DAMAGE_BUFFER_SHAPE: wayland.Shape = wayland.Shape.of("iiii")
 
 /// `wl_surface.damage_buffer`: mark part of the surface damaged using buffer coordinates
 ///
@@ -2290,8 +2394,10 @@ pub fn Surface.set_buffer_scale(o: Surface, scale: i32) needs { std.Unsafe, wayl
 /// - `width`: width of damage rectangle
 /// - `height`: height of damage rectangle
 pub fn Surface.damage_buffer(o: Surface, x: i32, y: i32, width: i32, height: i32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(9, [.Int(x), .Int(y), .Int(width), .Int(height)])
+    let _ = o.proxy.send_words(9, SURFACE_DAMAGE_BUFFER_SHAPE, [x.to_u64(), y.to_u64(), width.to_u64(), height.to_u64()])
 }
+
+priv const SURFACE_OFFSET_SHAPE: wayland.Shape = wayland.Shape.of("ii")
 
 /// `wl_surface.offset`: set the surface contents offset
 ///
@@ -2316,8 +2422,10 @@ pub fn Surface.damage_buffer(o: Surface, x: i32, y: i32, width: i32, height: i32
 /// - `x`: surface-local x coordinate
 /// - `y`: surface-local y coordinate
 pub fn Surface.offset(o: Surface, x: i32, y: i32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(10, [.Int(x), .Int(y)])
+    let _ = o.proxy.send_words(10, SURFACE_OFFSET_SHAPE, [x.to_u64(), y.to_u64()])
 }
+
+priv const SURFACE_GET_RELEASE_SHAPE: wayland.Shape = wayland.Shape.of("n")
 
 /// `wl_surface.get_release`: get a release callback
 ///
@@ -2342,7 +2450,7 @@ pub fn Surface.offset(o: Surface, x: i32, y: i32) needs { std.Unsafe, wayland.C 
 ///
 /// Since version 7.
 pub fn Surface.get_release(o: Surface) -> Callback needs { std.Unsafe, wayland.C } {
-    Callback { proxy: o.proxy.send_request(11, [.NewId(0)]) }
+    Callback { proxy: o.proxy.send_words(11, SURFACE_GET_RELEASE_SHAPE, [0]) }
 }
 
 /// What the server says about a `wl_surface`.
@@ -2409,14 +2517,17 @@ pub enum SurfaceEvent {
     PreferredBufferTransform { transform: u32 }
 }
 
+/// What the messages of a `wl_surface` have as their interface.
+pub const SURFACE_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_surface")
+
 /// The event, if it is for a `wl_surface`.
 pub fn SurfaceEvent.of(m: wayland.client.Event) -> Option<SurfaceEvent> {
-    if m.interface != "wl_surface" { return .None }
+    if m.interface != SURFACE_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.Enter { output: Output.from_address(m.args[0].address()) }),
-        1 => .Some(.Leave { output: Output.from_address(m.args[0].address()) }),
-        2 => .Some(.PreferredBufferScale { factor: m.args[0].int() }),
-        3 => .Some(.PreferredBufferTransform { transform: m.args[0].uint() }),
+        0 => .Some(.Enter { output: Output.from_address(m.args.address(0)) }),
+        1 => .Some(.Leave { output: Output.from_address(m.args.address(0)) }),
+        2 => .Some(.PreferredBufferScale { factor: m.args.int(0) }),
+        3 => .Some(.PreferredBufferTransform { transform: m.args.uint(0) }),
         _ => .None,
     }
 }
@@ -2461,6 +2572,8 @@ pub fn Seat.bind(registry: Registry, name: u32, version: u32) -> Seat needs { st
     Seat { proxy: registry.bind(name, Seat.interface(), version) }
 }
 
+priv const SEAT_GET_POINTER_SHAPE: wayland.Shape = wayland.Shape.of("n")
+
 /// `wl_seat.get_pointer`: return pointer object
 ///
 /// The ID provided will be initialized to the wl_pointer interface
@@ -2472,8 +2585,10 @@ pub fn Seat.bind(registry: Registry, name: u32, version: u32) -> Seat needs { st
 /// never had the pointer capability. The missing_capability error will
 /// be sent in this case.
 pub fn Seat.get_pointer(o: Seat) -> Pointer needs { std.Unsafe, wayland.C } {
-    Pointer { proxy: o.proxy.send_request(0, [.NewId(0)]) }
+    Pointer { proxy: o.proxy.send_words(0, SEAT_GET_POINTER_SHAPE, [0]) }
 }
+
+priv const SEAT_GET_KEYBOARD_SHAPE: wayland.Shape = wayland.Shape.of("n")
 
 /// `wl_seat.get_keyboard`: return keyboard object
 ///
@@ -2486,8 +2601,10 @@ pub fn Seat.get_pointer(o: Seat) -> Pointer needs { std.Unsafe, wayland.C } {
 /// never had the keyboard capability. The missing_capability error will
 /// be sent in this case.
 pub fn Seat.get_keyboard(o: Seat) -> Keyboard needs { std.Unsafe, wayland.C } {
-    Keyboard { proxy: o.proxy.send_request(1, [.NewId(0)]) }
+    Keyboard { proxy: o.proxy.send_words(1, SEAT_GET_KEYBOARD_SHAPE, [0]) }
 }
+
+priv const SEAT_GET_TOUCH_SHAPE: wayland.Shape = wayland.Shape.of("n")
 
 /// `wl_seat.get_touch`: return touch object
 ///
@@ -2500,8 +2617,10 @@ pub fn Seat.get_keyboard(o: Seat) -> Keyboard needs { std.Unsafe, wayland.C } {
 /// never had the touch capability. The missing_capability error will
 /// be sent in this case.
 pub fn Seat.get_touch(o: Seat) -> Touch needs { std.Unsafe, wayland.C } {
-    Touch { proxy: o.proxy.send_request(2, [.NewId(0)]) }
+    Touch { proxy: o.proxy.send_words(2, SEAT_GET_TOUCH_SHAPE, [0]) }
 }
+
+priv const SEAT_RELEASE_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `wl_seat.release`: release the seat object
 ///
@@ -2510,7 +2629,7 @@ pub fn Seat.get_touch(o: Seat) -> Touch needs { std.Unsafe, wayland.C } {
 ///
 /// Since version 5.
 pub fn Seat.release(o: Seat) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(3, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(3, SEAT_RELEASE_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
 
 /// Destroys the object here. The server does not hear of it.
@@ -2573,12 +2692,15 @@ pub enum SeatEvent {
     Name { name: str }
 }
 
+/// What the messages of a `wl_seat` have as their interface.
+pub const SEAT_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_seat")
+
 /// The event, if it is for a `wl_seat`.
 pub fn SeatEvent.of(m: wayland.client.Event) -> Option<SeatEvent> {
-    if m.interface != "wl_seat" { return .None }
+    if m.interface != SEAT_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.Capabilities { capabilities: m.args[0].uint() }),
-        1 => .Some(.Name { name: m.args[0].text() ?? "" }),
+        0 => .Some(.Capabilities { capabilities: m.args.uint(0) }),
+        1 => .Some(.Name { name: m.args.text(0) ?? "" }),
         _ => .None,
     }
 }
@@ -2669,6 +2791,8 @@ pub fn Pointer.interface() -> wayland.Interface needs { std.Unsafe, wayland.C } 
 /// The object at this address, or nothing if it is 0.
 pub fn Pointer.from_address(at: u64) -> Option<Pointer> { if at == 0 { .None } else { .Some(Pointer { proxy: wayland.client.Proxy { at } }) } }
 
+priv const POINTER_SET_CURSOR_SHAPE: wayland.Shape = wayland.Shape.of("u?oii")
+
 /// `wl_pointer.set_cursor`: set the pointer surface
 ///
 /// Set the pointer surface, i.e., the surface that contains the
@@ -2710,8 +2834,10 @@ pub fn Pointer.from_address(at: u64) -> Option<Pointer> { if at == 0 { .None } e
 /// - `hotspot_x`: surface-local x coordinate
 /// - `hotspot_y`: surface-local y coordinate
 pub fn Pointer.set_cursor(o: Pointer, serial: u32, surface: Option<Surface>, hotspot_x: i32, hotspot_y: i32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(0, [.Uint(serial), .Object(if surface is .Some(object) { object.proxy.at } else { 0 }), .Int(hotspot_x), .Int(hotspot_y)])
+    let _ = o.proxy.send_words(0, POINTER_SET_CURSOR_SHAPE, [serial.to_u64(), if surface is .Some(object) { object.proxy.at } else { 0 }, hotspot_x.to_u64(), hotspot_y.to_u64()])
 }
+
+priv const POINTER_RELEASE_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `wl_pointer.release`: release the pointer object
 ///
@@ -2723,7 +2849,7 @@ pub fn Pointer.set_cursor(o: Pointer, serial: u32, surface: Option<Surface>, hot
 ///
 /// Since version 3.
 pub fn Pointer.release(o: Pointer) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(1, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(1, POINTER_RELEASE_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
 
 /// Destroys the object here. The server does not hear of it.
@@ -3045,22 +3171,25 @@ pub enum PointerEvent {
     Warp { surface_x: wayland.Fixed, surface_y: wayland.Fixed }
 }
 
+/// What the messages of a `wl_pointer` have as their interface.
+pub const POINTER_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_pointer")
+
 /// The event, if it is for a `wl_pointer`.
 pub fn PointerEvent.of(m: wayland.client.Event) -> Option<PointerEvent> {
-    if m.interface != "wl_pointer" { return .None }
+    if m.interface != POINTER_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.Enter { serial: m.args[0].uint(), surface: Surface.from_address(m.args[1].address()), surface_x: m.args[2].fixed(), surface_y: m.args[3].fixed() }),
-        1 => .Some(.Leave { serial: m.args[0].uint(), surface: Surface.from_address(m.args[1].address()) }),
-        2 => .Some(.Motion { time: m.args[0].uint(), surface_x: m.args[1].fixed(), surface_y: m.args[2].fixed() }),
-        3 => .Some(.Button { serial: m.args[0].uint(), time: m.args[1].uint(), button: m.args[2].uint(), state: m.args[3].uint() }),
-        4 => .Some(.Axis { time: m.args[0].uint(), axis: m.args[1].uint(), value: m.args[2].fixed() }),
+        0 => .Some(.Enter { serial: m.args.uint(0), surface: Surface.from_address(m.args.address(1)), surface_x: m.args.fixed(2), surface_y: m.args.fixed(3) }),
+        1 => .Some(.Leave { serial: m.args.uint(0), surface: Surface.from_address(m.args.address(1)) }),
+        2 => .Some(.Motion { time: m.args.uint(0), surface_x: m.args.fixed(1), surface_y: m.args.fixed(2) }),
+        3 => .Some(.Button { serial: m.args.uint(0), time: m.args.uint(1), button: m.args.uint(2), state: m.args.uint(3) }),
+        4 => .Some(.Axis { time: m.args.uint(0), axis: m.args.uint(1), value: m.args.fixed(2) }),
         5 => .Some(.Frame),
-        6 => .Some(.AxisSource { axis_source: m.args[0].uint() }),
-        7 => .Some(.AxisStop { time: m.args[0].uint(), axis: m.args[1].uint() }),
-        8 => .Some(.AxisDiscrete { axis: m.args[0].uint(), discrete: m.args[1].int() }),
-        9 => .Some(.AxisValue120 { axis: m.args[0].uint(), value120: m.args[1].int() }),
-        10 => .Some(.AxisRelativeDirection { axis: m.args[0].uint(), direction: m.args[1].uint() }),
-        11 => .Some(.Warp { surface_x: m.args[0].fixed(), surface_y: m.args[1].fixed() }),
+        6 => .Some(.AxisSource { axis_source: m.args.uint(0) }),
+        7 => .Some(.AxisStop { time: m.args.uint(0), axis: m.args.uint(1) }),
+        8 => .Some(.AxisDiscrete { axis: m.args.uint(0), discrete: m.args.int(1) }),
+        9 => .Some(.AxisValue120 { axis: m.args.uint(0), value120: m.args.int(1) }),
+        10 => .Some(.AxisRelativeDirection { axis: m.args.uint(0), direction: m.args.uint(1) }),
+        11 => .Some(.Warp { surface_x: m.args.fixed(0), surface_y: m.args.fixed(1) }),
         _ => .None,
     }
 }
@@ -3119,11 +3248,13 @@ pub fn Keyboard.interface() -> wayland.Interface needs { std.Unsafe, wayland.C }
 /// The object at this address, or nothing if it is 0.
 pub fn Keyboard.from_address(at: u64) -> Option<Keyboard> { if at == 0 { .None } else { .Some(Keyboard { proxy: wayland.client.Proxy { at } }) } }
 
+priv const KEYBOARD_RELEASE_SHAPE: wayland.Shape = wayland.Shape.of("")
+
 /// `wl_keyboard.release`: release the keyboard object
 ///
 /// Since version 3.
 pub fn Keyboard.release(o: Keyboard) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(0, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(0, KEYBOARD_RELEASE_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
 
 /// Destroys the object here. The server does not hear of it.
@@ -3255,16 +3386,19 @@ pub enum KeyboardEvent {
     RepeatInfo { rate: i32, delay: i32 }
 }
 
+/// What the messages of a `wl_keyboard` have as their interface.
+pub const KEYBOARD_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_keyboard")
+
 /// The event, if it is for a `wl_keyboard`.
 pub fn KeyboardEvent.of(m: wayland.client.Event) -> Option<KeyboardEvent> {
-    if m.interface != "wl_keyboard" { return .None }
+    if m.interface != KEYBOARD_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.Keymap { format: m.args[0].uint(), fd: m.args[1].fd(), size: m.args[2].uint() }),
-        1 => .Some(.Enter { serial: m.args[0].uint(), surface: Surface.from_address(m.args[1].address()), keys: m.args[2].bytes() }),
-        2 => .Some(.Leave { serial: m.args[0].uint(), surface: Surface.from_address(m.args[1].address()) }),
-        3 => .Some(.Key { serial: m.args[0].uint(), time: m.args[1].uint(), key: m.args[2].uint(), state: m.args[3].uint() }),
-        4 => .Some(.Modifiers { serial: m.args[0].uint(), mods_depressed: m.args[1].uint(), mods_latched: m.args[2].uint(), mods_locked: m.args[3].uint(), group: m.args[4].uint() }),
-        5 => .Some(.RepeatInfo { rate: m.args[0].int(), delay: m.args[1].int() }),
+        0 => .Some(.Keymap { format: m.args.uint(0), fd: m.args.fd(1), size: m.args.uint(2) }),
+        1 => .Some(.Enter { serial: m.args.uint(0), surface: Surface.from_address(m.args.address(1)), keys: m.args.bytes(2) }),
+        2 => .Some(.Leave { serial: m.args.uint(0), surface: Surface.from_address(m.args.address(1)) }),
+        3 => .Some(.Key { serial: m.args.uint(0), time: m.args.uint(1), key: m.args.uint(2), state: m.args.uint(3) }),
+        4 => .Some(.Modifiers { serial: m.args.uint(0), mods_depressed: m.args.uint(1), mods_latched: m.args.uint(2), mods_locked: m.args.uint(3), group: m.args.uint(4) }),
+        5 => .Some(.RepeatInfo { rate: m.args.int(0), delay: m.args.int(1) }),
         _ => .None,
     }
 }
@@ -3292,11 +3426,13 @@ pub fn Touch.interface() -> wayland.Interface needs { std.Unsafe, wayland.C } { 
 /// The object at this address, or nothing if it is 0.
 pub fn Touch.from_address(at: u64) -> Option<Touch> { if at == 0 { .None } else { .Some(Touch { proxy: wayland.client.Proxy { at } }) } }
 
+priv const TOUCH_RELEASE_SHAPE: wayland.Shape = wayland.Shape.of("")
+
 /// `wl_touch.release`: release the touch object
 ///
 /// Since version 3.
 pub fn Touch.release(o: Touch) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(0, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(0, TOUCH_RELEASE_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
 
 /// Destroys the object here. The server does not hear of it.
@@ -3427,17 +3563,20 @@ pub enum TouchEvent {
     Orientation { id: i32, orientation: wayland.Fixed }
 }
 
+/// What the messages of a `wl_touch` have as their interface.
+pub const TOUCH_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_touch")
+
 /// The event, if it is for a `wl_touch`.
 pub fn TouchEvent.of(m: wayland.client.Event) -> Option<TouchEvent> {
-    if m.interface != "wl_touch" { return .None }
+    if m.interface != TOUCH_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.Down { serial: m.args[0].uint(), time: m.args[1].uint(), surface: Surface.from_address(m.args[2].address()), id: m.args[3].int(), x: m.args[4].fixed(), y: m.args[5].fixed() }),
-        1 => .Some(.Up { serial: m.args[0].uint(), time: m.args[1].uint(), id: m.args[2].int() }),
-        2 => .Some(.Motion { time: m.args[0].uint(), id: m.args[1].int(), x: m.args[2].fixed(), y: m.args[3].fixed() }),
+        0 => .Some(.Down { serial: m.args.uint(0), time: m.args.uint(1), surface: Surface.from_address(m.args.address(2)), id: m.args.int(3), x: m.args.fixed(4), y: m.args.fixed(5) }),
+        1 => .Some(.Up { serial: m.args.uint(0), time: m.args.uint(1), id: m.args.int(2) }),
+        2 => .Some(.Motion { time: m.args.uint(0), id: m.args.int(1), x: m.args.fixed(2), y: m.args.fixed(3) }),
         3 => .Some(.Frame),
         4 => .Some(.Cancel),
-        5 => .Some(.Shape { id: m.args[0].int(), major: m.args[1].fixed(), minor: m.args[2].fixed() }),
-        6 => .Some(.Orientation { id: m.args[0].int(), orientation: m.args[1].fixed() }),
+        5 => .Some(.Shape { id: m.args.int(0), major: m.args.fixed(1), minor: m.args.fixed(2) }),
+        6 => .Some(.Orientation { id: m.args.int(0), orientation: m.args.fixed(1) }),
         _ => .None,
     }
 }
@@ -3525,6 +3664,8 @@ pub fn Output.bind(registry: Registry, name: u32, version: u32) -> Output needs 
     Output { proxy: registry.bind(name, Output.interface(), version) }
 }
 
+priv const OUTPUT_RELEASE_SHAPE: wayland.Shape = wayland.Shape.of("")
+
 /// `wl_output.release`: release the output object
 ///
 /// Using this request a client can tell the server that it is not going to
@@ -3532,7 +3673,7 @@ pub fn Output.bind(registry: Registry, name: u32, version: u32) -> Output needs 
 ///
 /// Since version 3.
 pub fn Output.release(o: Output) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(0, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(0, OUTPUT_RELEASE_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
 
 /// Destroys the object here. The server does not hear of it.
@@ -3706,16 +3847,19 @@ pub enum OutputEvent {
     Description { description: str }
 }
 
+/// What the messages of a `wl_output` have as their interface.
+pub const OUTPUT_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("wl_output")
+
 /// The event, if it is for a `wl_output`.
 pub fn OutputEvent.of(m: wayland.client.Event) -> Option<OutputEvent> {
-    if m.interface != "wl_output" { return .None }
+    if m.interface != OUTPUT_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.Geometry { x: m.args[0].int(), y: m.args[1].int(), physical_width: m.args[2].int(), physical_height: m.args[3].int(), subpixel: m.args[4].int(), make: m.args[5].text() ?? "", model: m.args[6].text() ?? "", transform: m.args[7].int() }),
-        1 => .Some(.Mode { flags: m.args[0].uint(), width: m.args[1].int(), height: m.args[2].int(), refresh: m.args[3].int() }),
+        0 => .Some(.Geometry { x: m.args.int(0), y: m.args.int(1), physical_width: m.args.int(2), physical_height: m.args.int(3), subpixel: m.args.int(4), make: m.args.text(5) ?? "", model: m.args.text(6) ?? "", transform: m.args.int(7) }),
+        1 => .Some(.Mode { flags: m.args.uint(0), width: m.args.int(1), height: m.args.int(2), refresh: m.args.int(3) }),
         2 => .Some(.Done),
-        3 => .Some(.Scale { factor: m.args[0].int() }),
-        4 => .Some(.Name { name: m.args[0].text() ?? "" }),
-        5 => .Some(.Description { description: m.args[0].text() ?? "" }),
+        3 => .Some(.Scale { factor: m.args.int(0) }),
+        4 => .Some(.Name { name: m.args.text(0) ?? "" }),
+        5 => .Some(.Description { description: m.args.text(0) ?? "" }),
         _ => .None,
     }
 }
@@ -3735,12 +3879,16 @@ pub fn Region.interface() -> wayland.Interface needs { std.Unsafe, wayland.C } {
 /// The object at this address, or nothing if it is 0.
 pub fn Region.from_address(at: u64) -> Option<Region> { if at == 0 { .None } else { .Some(Region { proxy: wayland.client.Proxy { at } }) } }
 
+priv const REGION_DESTROY_SHAPE: wayland.Shape = wayland.Shape.of("")
+
 /// `wl_region.destroy`: destroy region
 ///
 /// Destroy the region.  This will invalidate the object ID.
 pub fn Region.destroy(o: Region) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(0, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(0, REGION_DESTROY_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
+
+priv const REGION_ADD_SHAPE: wayland.Shape = wayland.Shape.of("iiii")
 
 /// `wl_region.add`: add rectangle to region
 ///
@@ -3751,8 +3899,10 @@ pub fn Region.destroy(o: Region) needs { std.Unsafe, wayland.C } {
 /// - `width`: rectangle width
 /// - `height`: rectangle height
 pub fn Region.add(o: Region, x: i32, y: i32, width: i32, height: i32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(1, [.Int(x), .Int(y), .Int(width), .Int(height)])
+    let _ = o.proxy.send_words(1, REGION_ADD_SHAPE, [x.to_u64(), y.to_u64(), width.to_u64(), height.to_u64()])
 }
+
+priv const REGION_SUBTRACT_SHAPE: wayland.Shape = wayland.Shape.of("iiii")
 
 /// `wl_region.subtract`: subtract rectangle from region
 ///
@@ -3763,7 +3913,7 @@ pub fn Region.add(o: Region, x: i32, y: i32, width: i32, height: i32) needs { st
 /// - `width`: rectangle width
 /// - `height`: rectangle height
 pub fn Region.subtract(o: Region, x: i32, y: i32, width: i32, height: i32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(2, [.Int(x), .Int(y), .Int(width), .Int(height)])
+    let _ = o.proxy.send_words(2, REGION_SUBTRACT_SHAPE, [x.to_u64(), y.to_u64(), width.to_u64(), height.to_u64()])
 }
 
 // `wl_subcompositor.error`
@@ -3807,14 +3957,18 @@ pub fn Subcompositor.bind(registry: Registry, name: u32, version: u32) -> Subcom
     Subcompositor { proxy: registry.bind(name, Subcompositor.interface(), version) }
 }
 
+priv const SUBCOMPOSITOR_DESTROY_SHAPE: wayland.Shape = wayland.Shape.of("")
+
 /// `wl_subcompositor.destroy`: unbind from the subcompositor interface
 ///
 /// Informs the server that the client will not be using this
 /// protocol object anymore. This does not affect any other
 /// objects, wl_subsurface objects included.
 pub fn Subcompositor.destroy(o: Subcompositor) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(0, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(0, SUBCOMPOSITOR_DESTROY_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
+
+priv const SUBCOMPOSITOR_GET_SUBSURFACE_SHAPE: wayland.Shape = wayland.Shape.of("noo")
 
 /// `wl_subcompositor.get_subsurface`: give a surface the role sub-surface
 ///
@@ -3841,7 +3995,7 @@ pub fn Subcompositor.destroy(o: Subcompositor) needs { std.Unsafe, wayland.C } {
 /// - `surface`: the surface to be turned into a sub-surface
 /// - `parent`: the parent surface
 pub fn Subcompositor.get_subsurface(o: Subcompositor, surface: Surface, parent: Surface) -> Subsurface needs { std.Unsafe, wayland.C } {
-    Subsurface { proxy: o.proxy.send_request(1, [.NewId(0), .Object(surface.proxy.at), .Object(parent.proxy.at)]) }
+    Subsurface { proxy: o.proxy.send_words(1, SUBCOMPOSITOR_GET_SUBSURFACE_SHAPE, [0, surface.proxy.at, parent.proxy.at]) }
 }
 
 // `wl_subsurface.error`
@@ -3906,6 +4060,8 @@ pub fn Subsurface.interface() -> wayland.Interface needs { std.Unsafe, wayland.C
 /// The object at this address, or nothing if it is 0.
 pub fn Subsurface.from_address(at: u64) -> Option<Subsurface> { if at == 0 { .None } else { .Some(Subsurface { proxy: wayland.client.Proxy { at } }) } }
 
+priv const SUBSURFACE_DESTROY_SHAPE: wayland.Shape = wayland.Shape.of("")
+
 /// `wl_subsurface.destroy`: remove sub-surface interface
 ///
 /// The sub-surface interface is removed from the wl_surface object
@@ -3913,8 +4069,10 @@ pub fn Subsurface.from_address(at: u64) -> Option<Subsurface> { if at == 0 { .No
 /// wl_subcompositor.get_subsurface request. The wl_surface's association
 /// to the parent is deleted. The wl_surface is unmapped immediately.
 pub fn Subsurface.destroy(o: Subsurface) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(0, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(0, SUBSURFACE_DESTROY_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
+
+priv const SUBSURFACE_SET_POSITION_SHAPE: wayland.Shape = wayland.Shape.of("ii")
 
 /// `wl_subsurface.set_position`: reposition the sub-surface
 ///
@@ -3934,8 +4092,10 @@ pub fn Subsurface.destroy(o: Subsurface) needs { std.Unsafe, wayland.C } {
 /// - `x`: x coordinate in the parent surface
 /// - `y`: y coordinate in the parent surface
 pub fn Subsurface.set_position(o: Subsurface, x: i32, y: i32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(1, [.Int(x), .Int(y)])
+    let _ = o.proxy.send_words(1, SUBSURFACE_SET_POSITION_SHAPE, [x.to_u64(), y.to_u64()])
 }
+
+priv const SUBSURFACE_PLACE_ABOVE_SHAPE: wayland.Shape = wayland.Shape.of("o")
 
 /// `wl_subsurface.place_above`: restack the sub-surface
 ///
@@ -3953,8 +4113,10 @@ pub fn Subsurface.set_position(o: Subsurface, x: i32, y: i32) needs { std.Unsafe
 ///
 /// - `sibling`: the reference surface
 pub fn Subsurface.place_above(o: Subsurface, sibling: Surface) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(2, [.Object(sibling.proxy.at)])
+    let _ = o.proxy.send_words(2, SUBSURFACE_PLACE_ABOVE_SHAPE, [sibling.proxy.at])
 }
+
+priv const SUBSURFACE_PLACE_BELOW_SHAPE: wayland.Shape = wayland.Shape.of("o")
 
 /// `wl_subsurface.place_below`: restack the sub-surface
 ///
@@ -3964,8 +4126,10 @@ pub fn Subsurface.place_above(o: Subsurface, sibling: Surface) needs { std.Unsaf
 ///
 /// - `sibling`: the reference surface
 pub fn Subsurface.place_below(o: Subsurface, sibling: Surface) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(3, [.Object(sibling.proxy.at)])
+    let _ = o.proxy.send_words(3, SUBSURFACE_PLACE_BELOW_SHAPE, [sibling.proxy.at])
 }
+
+priv const SUBSURFACE_SET_SYNC_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `wl_subsurface.set_sync`: set sub-surface to synchronized mode
 ///
@@ -3974,8 +4138,10 @@ pub fn Subsurface.place_below(o: Subsurface, sibling: Surface) needs { std.Unsaf
 ///
 /// See wl_subsurface and wl_surface.commit for more information.
 pub fn Subsurface.set_sync(o: Subsurface) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(4, [])
+    let _ = o.proxy.send_words(4, SUBSURFACE_SET_SYNC_SHAPE, [])
 }
+
+priv const SUBSURFACE_SET_DESYNC_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `wl_subsurface.set_desync`: set sub-surface to desynchronized mode
 ///
@@ -3984,7 +4150,7 @@ pub fn Subsurface.set_sync(o: Subsurface) needs { std.Unsafe, wayland.C } {
 ///
 /// See wl_subsurface and wl_surface.commit for more information.
 pub fn Subsurface.set_desync(o: Subsurface) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(5, [])
+    let _ = o.proxy.send_words(5, SUBSURFACE_SET_DESYNC_SHAPE, [])
 }
 
 // `wl_fixes.error`: wl_fixes error values
@@ -4013,10 +4179,14 @@ pub fn Fixes.bind(registry: Registry, name: u32, version: u32) -> Fixes needs { 
     Fixes { proxy: registry.bind(name, Fixes.interface(), version) }
 }
 
+priv const FIXES_DESTROY_SHAPE: wayland.Shape = wayland.Shape.of("")
+
 /// `wl_fixes.destroy`: destroys this object
 pub fn Fixes.destroy(o: Fixes) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(0, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(0, FIXES_DESTROY_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
+
+priv const FIXES_DESTROY_REGISTRY_SHAPE: wayland.Shape = wayland.Shape.of("o")
 
 /// `wl_fixes.destroy_registry`: destroy a wl_registry
 ///
@@ -4032,8 +4202,10 @@ pub fn Fixes.destroy(o: Fixes) needs { std.Unsafe, wayland.C } {
 ///
 /// - `registry`: the registry to destroy
 pub fn Fixes.destroy_registry(o: Fixes, registry: Registry) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(1, [.Object(registry.proxy.at)])
+    let _ = o.proxy.send_words(1, FIXES_DESTROY_REGISTRY_SHAPE, [registry.proxy.at])
 }
+
+priv const FIXES_ACK_GLOBAL_REMOVE_SHAPE: wayland.Shape = wayland.Shape.of("ou")
 
 /// `wl_fixes.ack_global_remove`: acknowledge global removal
 ///
@@ -4065,7 +4237,7 @@ pub fn Fixes.destroy_registry(o: Fixes, registry: Registry) needs { std.Unsafe, 
 /// - `registry`: the registry object
 /// - `name`: unique name of the global
 pub fn Fixes.ack_global_remove(o: Fixes, registry: Registry, name: u32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(2, [.Object(registry.proxy.at), .Uint(name)])
+    let _ = o.proxy.send_words(2, FIXES_ACK_GLOBAL_REMOVE_SHAPE, [registry.proxy.at, name.to_u64()])
 }
 
 /// The protocol as [[wayland.Interface.from_tables]] takes it.

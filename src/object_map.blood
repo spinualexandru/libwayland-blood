@@ -167,6 +167,16 @@ pub fn ObjectMap.remove(m: ObjectMap, id: u32) needs { std.Unsafe } {
     m.set_free_list(p.index << 1 | 1)
 }
 
+/// The slot of `id` as it is in its table, or 0 for an id nobody knows. See [[ObjectMap]] for what is in
+/// it.
+@inline(always)
+pub fn ObjectMap.word(m: ObjectMap, id: u32) -> u64 needs { std.Unsafe } {
+    let mine = id < SERVER_ID_START
+    let table = if mine { m.client_entries() } else { m.server_entries() }
+    let offset = (if mine { id } else { id - SERVER_ID_START }).to_u64() * SLOT_SIZE
+    if offset >= table.size() { 0 } else { load(table.data(), offset) }
+}
+
 /// The entry stored under `id`. A free or unknown id gives a zero entry.
 pub fn ObjectMap.entry(m: ObjectMap, id: u32) -> MapEntry needs { std.Unsafe } {
     let p = m.place(id)

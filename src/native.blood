@@ -162,6 +162,23 @@ pub fn store<T: std.Copy>(base: u64, offset: u64, move value: T) needs { std.Uns
     std.ffi.MutPtr.from_raw<T>(base + offset).write(move value)
 }
 
+/// Gives `value` back, on a path that is rarely taken. For the compiler, a branch with a `@cold` call is
+/// an unlikely one: it keeps the other side in one piece and spends its inlining there. Without this,
+/// it halves its estimate of how often the code behind every `if` runs, and treats the end of a long
+/// chain of checks as code that hardly matters.
+@cold
+pub fn rarely<T: std.Copy>(value: T) -> T {
+    // If nothing happened here, the compiler would drop the call, and with it what the call says.
+    let _ = true.black_box()
+    value
+}
+
+/// The address of a C object, checked once: it is not null, and nothing within the next 2^48 bytes is
+/// past the end of the address space. After this, the compiler can tell that every [[load]] and
+/// [[store]] near it is fine, and leaves out their own checks.
+@inline(always)
+pub fn sound(at: u64) -> u64 requires at != 0 && at < 0xffff_0000_0000_0000 { at }
+
 /// Zeroed C memory, or 0 when there is none left.
 @inline
 pub fn zalloc(size: u64) -> u64 needs { C } { C.calloc(1, size) }

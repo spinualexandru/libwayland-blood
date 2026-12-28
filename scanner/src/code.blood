@@ -105,8 +105,11 @@ priv fn Types.add(mut t: Types, m: Message) -> u64 {
 /// The version the message came with, if that is not the first, and the types of its arguments.
 priv fn signature_of(m: Message) -> str {
     let since = if m.since > 1 { "${m.since}" } else { "" }
-    "$since${std.text.join([a.signature() for a in m.args], "")}"
+    "$since${letters_of(m)}"
 }
+
+/// The signature without the version.
+priv fn letters_of(m: Message) -> str { std.text.join([a.signature() for a in m.args], "") }
 
 /// The argument's letters in the signature of its message.
 priv fn Arg.signature(a: Arg) -> str {

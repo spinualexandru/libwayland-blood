@@ -78,6 +78,16 @@ priv fn Closure.create(message: Message, s: Signature, extra: u64) -> Closure ne
     c
 }
 
+/// The arguments of this type, as a set of bits, the lowest one for the first argument.
+pub fn Closure.args_of(c: Closure, kind: ArgType) -> u32 needs { std.Unsafe } {
+    let s = c.signature()
+    let set: u32 = 0
+    for i in 0..s.count {
+        if s.types[i] == kind { set |= 1 << i.to_u32() }
+    }
+    set
+}
+
 /// Marks every descriptor argument as not owned, so destroying the closure closes none.
 pub fn Closure.forget_fds(c: Closure) needs { std.Unsafe } {
     let s = c.signature()

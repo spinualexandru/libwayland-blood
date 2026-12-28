@@ -64,6 +64,8 @@ pub fn XdgWmBase.bind(registry: wayland.client.Registry, name: u32, version: u32
     XdgWmBase { proxy: registry.bind(name, XdgWmBase.interface(), version) }
 }
 
+priv const XDG_WM_BASE_DESTROY_SHAPE: wayland.Shape = wayland.Shape.of("")
+
 /// `xdg_wm_base.destroy`: destroy xdg_wm_base
 ///
 /// Destroy this xdg_wm_base object.
@@ -72,8 +74,10 @@ pub fn XdgWmBase.bind(registry: wayland.client.Registry, name: u32, version: u32
 /// still alive created by this xdg_wm_base object instance is illegal
 /// and will result in a defunct_surfaces error.
 pub fn XdgWmBase.destroy(o: XdgWmBase) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(0, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(0, XDG_WM_BASE_DESTROY_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
+
+priv const XDG_WM_BASE_CREATE_POSITIONER_SHAPE: wayland.Shape = wayland.Shape.of("n")
 
 /// `xdg_wm_base.create_positioner`: create a positioner object
 ///
@@ -81,8 +85,10 @@ pub fn XdgWmBase.destroy(o: XdgWmBase) needs { std.Unsafe, wayland.C } {
 /// surfaces relative to some parent surface. See the interface description
 /// and xdg_surface.get_popup for details.
 pub fn XdgWmBase.create_positioner(o: XdgWmBase) -> XdgPositioner needs { std.Unsafe, wayland.C } {
-    XdgPositioner { proxy: o.proxy.send_request(1, [.NewId(0)]) }
+    XdgPositioner { proxy: o.proxy.send_words(1, XDG_WM_BASE_CREATE_POSITIONER_SHAPE, [0]) }
 }
+
+priv const XDG_WM_BASE_GET_XDG_SURFACE_SHAPE: wayland.Shape = wayland.Shape.of("no")
 
 /// `xdg_wm_base.get_xdg_surface`: create a shell surface from a surface
 ///
@@ -99,8 +105,10 @@ pub fn XdgWmBase.create_positioner(o: XdgWmBase) -> XdgPositioner needs { std.Un
 /// See the documentation of xdg_surface for more details about what an
 /// xdg_surface is and how it is used.
 pub fn XdgWmBase.get_xdg_surface(o: XdgWmBase, surface: wayland.client.Surface) -> XdgSurface needs { std.Unsafe, wayland.C } {
-    XdgSurface { proxy: o.proxy.send_request(2, [.NewId(0), .Object(surface.proxy.at)]) }
+    XdgSurface { proxy: o.proxy.send_words(2, XDG_WM_BASE_GET_XDG_SURFACE_SHAPE, [0, surface.proxy.at]) }
 }
+
+priv const XDG_WM_BASE_PONG_SHAPE: wayland.Shape = wayland.Shape.of("u")
 
 /// `xdg_wm_base.pong`: respond to a ping event
 ///
@@ -110,7 +118,7 @@ pub fn XdgWmBase.get_xdg_surface(o: XdgWmBase, surface: wayland.client.Surface) 
 ///
 /// - `serial`: serial of the ping event
 pub fn XdgWmBase.pong(o: XdgWmBase, serial: u32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(3, [.Uint(serial)])
+    let _ = o.proxy.send_words(3, XDG_WM_BASE_PONG_SHAPE, [serial.to_u64()])
 }
 
 /// What the server says about a `xdg_wm_base`.
@@ -136,11 +144,14 @@ pub enum XdgWmBaseEvent {
     Ping { serial: u32 }
 }
 
+/// What the messages of a `xdg_wm_base` have as their interface.
+pub const XDG_WM_BASE_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("xdg_wm_base")
+
 /// The event, if it is for a `xdg_wm_base`.
 pub fn XdgWmBaseEvent.of(m: wayland.client.Event) -> Option<XdgWmBaseEvent> {
-    if m.interface != "xdg_wm_base" { return .None }
+    if m.interface != XDG_WM_BASE_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.Ping { serial: m.args[0].uint() }),
+        0 => .Some(.Ping { serial: m.args.uint(0) }),
         _ => .None,
     }
 }
@@ -233,12 +244,16 @@ pub fn XdgPositioner.interface() -> wayland.Interface needs { std.Unsafe, waylan
 /// The object at this address, or nothing if it is 0.
 pub fn XdgPositioner.from_address(at: u64) -> Option<XdgPositioner> { if at == 0 { .None } else { .Some(XdgPositioner { proxy: wayland.client.Proxy { at } }) } }
 
+priv const XDG_POSITIONER_DESTROY_SHAPE: wayland.Shape = wayland.Shape.of("")
+
 /// `xdg_positioner.destroy`: destroy the xdg_positioner object
 ///
 /// Notify the compositor that the xdg_positioner will no longer be used.
 pub fn XdgPositioner.destroy(o: XdgPositioner) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(0, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(0, XDG_POSITIONER_DESTROY_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
+
+priv const XDG_POSITIONER_SET_SIZE_SHAPE: wayland.Shape = wayland.Shape.of("ii")
 
 /// `xdg_positioner.set_size`: set the size of the to-be positioned rectangle
 ///
@@ -251,8 +266,10 @@ pub fn XdgPositioner.destroy(o: XdgPositioner) needs { std.Unsafe, wayland.C } {
 /// - `width`: width of positioned rectangle
 /// - `height`: height of positioned rectangle
 pub fn XdgPositioner.set_size(o: XdgPositioner, width: i32, height: i32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(1, [.Int(width), .Int(height)])
+    let _ = o.proxy.send_words(1, XDG_POSITIONER_SET_SIZE_SHAPE, [width.to_u64(), height.to_u64()])
 }
+
+priv const XDG_POSITIONER_SET_ANCHOR_RECT_SHAPE: wayland.Shape = wayland.Shape.of("iiii")
 
 /// `xdg_positioner.set_anchor_rect`: set the anchor rectangle within the parent surface
 ///
@@ -272,8 +289,10 @@ pub fn XdgPositioner.set_size(o: XdgPositioner, width: i32, height: i32) needs {
 /// - `width`: width of anchor rectangle
 /// - `height`: height of anchor rectangle
 pub fn XdgPositioner.set_anchor_rect(o: XdgPositioner, x: i32, y: i32, width: i32, height: i32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(2, [.Int(x), .Int(y), .Int(width), .Int(height)])
+    let _ = o.proxy.send_words(2, XDG_POSITIONER_SET_ANCHOR_RECT_SHAPE, [x.to_u64(), y.to_u64(), width.to_u64(), height.to_u64()])
 }
+
+priv const XDG_POSITIONER_SET_ANCHOR_SHAPE: wayland.Shape = wayland.Shape.of("u")
 
 /// `xdg_positioner.set_anchor`: set anchor rectangle anchor
 ///
@@ -286,8 +305,10 @@ pub fn XdgPositioner.set_anchor_rect(o: XdgPositioner, x: i32, y: i32, width: i3
 ///
 /// - `anchor`: anchor point (`XDG_POSITIONER_ANCHOR_*`)
 pub fn XdgPositioner.set_anchor(o: XdgPositioner, anchor: u32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(3, [.Uint(anchor)])
+    let _ = o.proxy.send_words(3, XDG_POSITIONER_SET_ANCHOR_SHAPE, [anchor.to_u64()])
 }
+
+priv const XDG_POSITIONER_SET_GRAVITY_SHAPE: wayland.Shape = wayland.Shape.of("u")
 
 /// `xdg_positioner.set_gravity`: set child surface gravity
 ///
@@ -301,8 +322,10 @@ pub fn XdgPositioner.set_anchor(o: XdgPositioner, anchor: u32) needs { std.Unsaf
 ///
 /// - `gravity`: gravity direction (`XDG_POSITIONER_GRAVITY_*`)
 pub fn XdgPositioner.set_gravity(o: XdgPositioner, gravity: u32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(4, [.Uint(gravity)])
+    let _ = o.proxy.send_words(4, XDG_POSITIONER_SET_GRAVITY_SHAPE, [gravity.to_u64()])
 }
+
+priv const XDG_POSITIONER_SET_CONSTRAINT_ADJUSTMENT_SHAPE: wayland.Shape = wayland.Shape.of("u")
 
 /// `xdg_positioner.set_constraint_adjustment`: set the adjustment to be done when constrained
 ///
@@ -322,8 +345,10 @@ pub fn XdgPositioner.set_gravity(o: XdgPositioner, gravity: u32) needs { std.Uns
 ///
 /// - `constraint_adjustment`: bit mask of constraint adjustments (`XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_*`)
 pub fn XdgPositioner.set_constraint_adjustment(o: XdgPositioner, constraint_adjustment: u32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(5, [.Uint(constraint_adjustment)])
+    let _ = o.proxy.send_words(5, XDG_POSITIONER_SET_CONSTRAINT_ADJUSTMENT_SHAPE, [constraint_adjustment.to_u64()])
 }
+
+priv const XDG_POSITIONER_SET_OFFSET_SHAPE: wayland.Shape = wayland.Shape.of("ii")
 
 /// `xdg_positioner.set_offset`: set surface position offset
 ///
@@ -342,8 +367,10 @@ pub fn XdgPositioner.set_constraint_adjustment(o: XdgPositioner, constraint_adju
 /// - `x`: surface position x offset
 /// - `y`: surface position y offset
 pub fn XdgPositioner.set_offset(o: XdgPositioner, x: i32, y: i32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(6, [.Int(x), .Int(y)])
+    let _ = o.proxy.send_words(6, XDG_POSITIONER_SET_OFFSET_SHAPE, [x.to_u64(), y.to_u64()])
 }
+
+priv const XDG_POSITIONER_SET_REACTIVE_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `xdg_positioner.set_reactive`: continuously reconstrain the surface
 ///
@@ -356,8 +383,10 @@ pub fn XdgPositioner.set_offset(o: XdgPositioner, x: i32, y: i32) needs { std.Un
 ///
 /// Since version 3.
 pub fn XdgPositioner.set_reactive(o: XdgPositioner) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(7, [])
+    let _ = o.proxy.send_words(7, XDG_POSITIONER_SET_REACTIVE_SHAPE, [])
 }
+
+priv const XDG_POSITIONER_SET_PARENT_SIZE_SHAPE: wayland.Shape = wayland.Shape.of("ii")
 
 /// `xdg_positioner.set_parent_size`: set parent size
 ///
@@ -374,8 +403,10 @@ pub fn XdgPositioner.set_reactive(o: XdgPositioner) needs { std.Unsafe, wayland.
 /// - `parent_width`: future window geometry width of parent
 /// - `parent_height`: future window geometry height of parent
 pub fn XdgPositioner.set_parent_size(o: XdgPositioner, parent_width: i32, parent_height: i32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(8, [.Int(parent_width), .Int(parent_height)])
+    let _ = o.proxy.send_words(8, XDG_POSITIONER_SET_PARENT_SIZE_SHAPE, [parent_width.to_u64(), parent_height.to_u64()])
 }
+
+priv const XDG_POSITIONER_SET_PARENT_CONFIGURE_SHAPE: wayland.Shape = wayland.Shape.of("u")
 
 /// `xdg_positioner.set_parent_configure`: set parent configure this is a response to
 ///
@@ -388,7 +419,7 @@ pub fn XdgPositioner.set_parent_size(o: XdgPositioner, parent_width: i32, parent
 ///
 /// - `serial`: serial of parent configure event
 pub fn XdgPositioner.set_parent_configure(o: XdgPositioner, serial: u32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(9, [.Uint(serial)])
+    let _ = o.proxy.send_words(9, XDG_POSITIONER_SET_PARENT_CONFIGURE_SHAPE, [serial.to_u64()])
 }
 
 // `xdg_surface.error`
@@ -464,14 +495,18 @@ pub fn XdgSurface.interface() -> wayland.Interface needs { std.Unsafe, wayland.C
 /// The object at this address, or nothing if it is 0.
 pub fn XdgSurface.from_address(at: u64) -> Option<XdgSurface> { if at == 0 { .None } else { .Some(XdgSurface { proxy: wayland.client.Proxy { at } }) } }
 
+priv const XDG_SURFACE_DESTROY_SHAPE: wayland.Shape = wayland.Shape.of("")
+
 /// `xdg_surface.destroy`: destroy the xdg_surface
 ///
 /// Destroy the xdg_surface object. An xdg_surface must only be destroyed
 /// after its role object has been destroyed, otherwise
 /// a defunct_role_object error is raised.
 pub fn XdgSurface.destroy(o: XdgSurface) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(0, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(0, XDG_SURFACE_DESTROY_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
+
+priv const XDG_SURFACE_GET_TOPLEVEL_SHAPE: wayland.Shape = wayland.Shape.of("n")
 
 /// `xdg_surface.get_toplevel`: assign the xdg_toplevel surface role
 ///
@@ -481,8 +516,10 @@ pub fn XdgSurface.destroy(o: XdgSurface) needs { std.Unsafe, wayland.C } {
 /// See the documentation of xdg_toplevel for more details about what an
 /// xdg_toplevel is and how it is used.
 pub fn XdgSurface.get_toplevel(o: XdgSurface) -> XdgToplevel needs { std.Unsafe, wayland.C } {
-    XdgToplevel { proxy: o.proxy.send_request(1, [.NewId(0)]) }
+    XdgToplevel { proxy: o.proxy.send_words(1, XDG_SURFACE_GET_TOPLEVEL_SHAPE, [0]) }
 }
+
+priv const XDG_SURFACE_GET_POPUP_SHAPE: wayland.Shape = wayland.Shape.of("n?oo")
 
 /// `xdg_surface.get_popup`: assign the xdg_popup surface role
 ///
@@ -498,8 +535,10 @@ pub fn XdgSurface.get_toplevel(o: XdgSurface) -> XdgToplevel needs { std.Unsafe,
 /// - `parent`: parent surface for this popup
 /// - `positioner`: positioner for this popup
 pub fn XdgSurface.get_popup(o: XdgSurface, parent: Option<XdgSurface>, positioner: XdgPositioner) -> XdgPopup needs { std.Unsafe, wayland.C } {
-    XdgPopup { proxy: o.proxy.send_request(2, [.NewId(0), .Object(if parent is .Some(object) { object.proxy.at } else { 0 }), .Object(positioner.proxy.at)]) }
+    XdgPopup { proxy: o.proxy.send_words(2, XDG_SURFACE_GET_POPUP_SHAPE, [0, if parent is .Some(object) { object.proxy.at } else { 0 }, positioner.proxy.at]) }
 }
+
+priv const XDG_SURFACE_SET_WINDOW_GEOMETRY_SHAPE: wayland.Shape = wayland.Shape.of("iiii")
 
 /// `xdg_surface.set_window_geometry`: set the new window geometry
 ///
@@ -549,8 +588,10 @@ pub fn XdgSurface.get_popup(o: XdgSurface, parent: Option<XdgSurface>, positione
 /// - `width`: width of the window
 /// - `height`: height of the window
 pub fn XdgSurface.set_window_geometry(o: XdgSurface, x: i32, y: i32, width: i32, height: i32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(3, [.Int(x), .Int(y), .Int(width), .Int(height)])
+    let _ = o.proxy.send_words(3, XDG_SURFACE_SET_WINDOW_GEOMETRY_SHAPE, [x.to_u64(), y.to_u64(), width.to_u64(), height.to_u64()])
 }
+
+priv const XDG_SURFACE_ACK_CONFIGURE_SHAPE: wayland.Shape = wayland.Shape.of("u")
 
 /// `xdg_surface.ack_configure`: ack a configure event
 ///
@@ -589,7 +630,7 @@ pub fn XdgSurface.set_window_geometry(o: XdgSurface, x: i32, y: i32, width: i32,
 ///
 /// - `serial`: the serial from the configure event
 pub fn XdgSurface.ack_configure(o: XdgSurface, serial: u32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(4, [.Uint(serial)])
+    let _ = o.proxy.send_words(4, XDG_SURFACE_ACK_CONFIGURE_SHAPE, [serial.to_u64()])
 }
 
 /// What the server says about a `xdg_surface`.
@@ -618,11 +659,14 @@ pub enum XdgSurfaceEvent {
     Configure { serial: u32 }
 }
 
+/// What the messages of a `xdg_surface` have as their interface.
+pub const XDG_SURFACE_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("xdg_surface")
+
 /// The event, if it is for a `xdg_surface`.
 pub fn XdgSurfaceEvent.of(m: wayland.client.Event) -> Option<XdgSurfaceEvent> {
-    if m.interface != "xdg_surface" { return .None }
+    if m.interface != XDG_SURFACE_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.Configure { serial: m.args[0].uint() }),
+        0 => .Some(.Configure { serial: m.args.uint(0) }),
         _ => .None,
     }
 }
@@ -738,13 +782,17 @@ pub fn XdgToplevel.interface() -> wayland.Interface needs { std.Unsafe, wayland.
 /// The object at this address, or nothing if it is 0.
 pub fn XdgToplevel.from_address(at: u64) -> Option<XdgToplevel> { if at == 0 { .None } else { .Some(XdgToplevel { proxy: wayland.client.Proxy { at } }) } }
 
+priv const XDG_TOPLEVEL_DESTROY_SHAPE: wayland.Shape = wayland.Shape.of("")
+
 /// `xdg_toplevel.destroy`: destroy the xdg_toplevel
 ///
 /// This request destroys the role surface and unmaps the surface;
 /// see "Unmapping" behavior in interface section for details.
 pub fn XdgToplevel.destroy(o: XdgToplevel) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(0, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(0, XDG_TOPLEVEL_DESTROY_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
+
+priv const XDG_TOPLEVEL_SET_PARENT_SHAPE: wayland.Shape = wayland.Shape.of("?o")
 
 /// `xdg_toplevel.set_parent`: set the parent of this surface
 ///
@@ -771,7 +819,7 @@ pub fn XdgToplevel.destroy(o: XdgToplevel) needs { std.Unsafe, wayland.C } {
 ///
 /// - `parent`: parent surface for this surface
 pub fn XdgToplevel.set_parent(o: XdgToplevel, parent: Option<XdgToplevel>) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(1, [.Object(if parent is .Some(object) { object.proxy.at } else { 0 })])
+    let _ = o.proxy.send_words(1, XDG_TOPLEVEL_SET_PARENT_SHAPE, [if parent is .Some(object) { object.proxy.at } else { 0 }])
 }
 
 /// `xdg_toplevel.set_title`: set surface title
@@ -820,6 +868,8 @@ pub fn XdgToplevel.set_app_id(o: XdgToplevel, app_id: str) needs { std.Unsafe, w
     let _ = o.proxy.send_request(3, [.Text(.Some(app_id.clone()))])
 }
 
+priv const XDG_TOPLEVEL_SHOW_WINDOW_MENU_SHAPE: wayland.Shape = wayland.Shape.of("ouii")
+
 /// `xdg_toplevel.show_window_menu`: show the window menu
 ///
 /// Clients implementing client-side decorations might want to show
@@ -840,8 +890,10 @@ pub fn XdgToplevel.set_app_id(o: XdgToplevel, app_id: str) needs { std.Unsafe, w
 /// - `x`: the x position to pop up the window menu at
 /// - `y`: the y position to pop up the window menu at
 pub fn XdgToplevel.show_window_menu(o: XdgToplevel, seat: wayland.client.Seat, serial: u32, x: i32, y: i32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(4, [.Object(seat.proxy.at), .Uint(serial), .Int(x), .Int(y)])
+    let _ = o.proxy.send_words(4, XDG_TOPLEVEL_SHOW_WINDOW_MENU_SHAPE, [seat.proxy.at, serial.to_u64(), x.to_u64(), y.to_u64()])
 }
+
+priv const XDG_TOPLEVEL_MOVE_SHAPE: wayland.Shape = wayland.Shape.of("ou")
 
 /// `xdg_toplevel.move`: start an interactive move
 ///
@@ -865,8 +917,10 @@ pub fn XdgToplevel.show_window_menu(o: XdgToplevel, seat: wayland.client.Seat, s
 /// - `seat`: the wl_seat of the user event
 /// - `serial`: the serial of the user event
 pub fn XdgToplevel.r#move(o: XdgToplevel, seat: wayland.client.Seat, serial: u32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(5, [.Object(seat.proxy.at), .Uint(serial)])
+    let _ = o.proxy.send_words(5, XDG_TOPLEVEL_MOVE_SHAPE, [seat.proxy.at, serial.to_u64()])
 }
+
+priv const XDG_TOPLEVEL_RESIZE_SHAPE: wayland.Shape = wayland.Shape.of("ouu")
 
 /// `xdg_toplevel.resize`: start an interactive resize
 ///
@@ -906,8 +960,10 @@ pub fn XdgToplevel.r#move(o: XdgToplevel, seat: wayland.client.Seat, serial: u32
 /// - `serial`: the serial of the user event
 /// - `edges`: which edge or corner is being dragged (`XDG_TOPLEVEL_RESIZE_EDGE_*`)
 pub fn XdgToplevel.resize(o: XdgToplevel, seat: wayland.client.Seat, serial: u32, edges: u32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(6, [.Object(seat.proxy.at), .Uint(serial), .Uint(edges)])
+    let _ = o.proxy.send_words(6, XDG_TOPLEVEL_RESIZE_SHAPE, [seat.proxy.at, serial.to_u64(), edges.to_u64()])
 }
+
+priv const XDG_TOPLEVEL_SET_MAX_SIZE_SHAPE: wayland.Shape = wayland.Shape.of("ii")
 
 /// `xdg_toplevel.set_max_size`: set the maximum size
 ///
@@ -948,8 +1004,10 @@ pub fn XdgToplevel.resize(o: XdgToplevel, seat: wayland.client.Seat, serial: u32
 /// - `width`: maximum width of the window
 /// - `height`: maximum height of the window
 pub fn XdgToplevel.set_max_size(o: XdgToplevel, width: i32, height: i32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(7, [.Int(width), .Int(height)])
+    let _ = o.proxy.send_words(7, XDG_TOPLEVEL_SET_MAX_SIZE_SHAPE, [width.to_u64(), height.to_u64()])
 }
+
+priv const XDG_TOPLEVEL_SET_MIN_SIZE_SHAPE: wayland.Shape = wayland.Shape.of("ii")
 
 /// `xdg_toplevel.set_min_size`: set the minimum size
 ///
@@ -990,8 +1048,10 @@ pub fn XdgToplevel.set_max_size(o: XdgToplevel, width: i32, height: i32) needs {
 /// - `width`: minimum width of the window
 /// - `height`: minimum height of the window
 pub fn XdgToplevel.set_min_size(o: XdgToplevel, width: i32, height: i32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(8, [.Int(width), .Int(height)])
+    let _ = o.proxy.send_words(8, XDG_TOPLEVEL_SET_MIN_SIZE_SHAPE, [width.to_u64(), height.to_u64()])
 }
+
+priv const XDG_TOPLEVEL_SET_MAXIMIZED_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `xdg_toplevel.set_maximized`: maximize the window
 ///
@@ -1015,8 +1075,10 @@ pub fn XdgToplevel.set_min_size(o: XdgToplevel, width: i32, height: i32) needs {
 /// effect. It may alter the state the surface is returned to when
 /// unmaximized unless overridden by the compositor.
 pub fn XdgToplevel.set_maximized(o: XdgToplevel) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(9, [])
+    let _ = o.proxy.send_words(9, XDG_TOPLEVEL_SET_MAXIMIZED_SHAPE, [])
 }
+
+priv const XDG_TOPLEVEL_UNSET_MAXIMIZED_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `xdg_toplevel.unset_maximized`: unmaximize the window
 ///
@@ -1042,8 +1104,10 @@ pub fn XdgToplevel.set_maximized(o: XdgToplevel) needs { std.Unsafe, wayland.C }
 /// effect. It may alter the state the surface is returned to when
 /// unmaximized unless overridden by the compositor.
 pub fn XdgToplevel.unset_maximized(o: XdgToplevel) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(10, [])
+    let _ = o.proxy.send_words(10, XDG_TOPLEVEL_UNSET_MAXIMIZED_SHAPE, [])
 }
+
+priv const XDG_TOPLEVEL_SET_FULLSCREEN_SHAPE: wayland.Shape = wayland.Shape.of("?o")
 
 /// `xdg_toplevel.set_fullscreen`: set the window as fullscreen on an output
 ///
@@ -1073,8 +1137,10 @@ pub fn XdgToplevel.unset_maximized(o: XdgToplevel) needs { std.Unsafe, wayland.C
 ///
 /// - `output`: preferred output to place surface on
 pub fn XdgToplevel.set_fullscreen(o: XdgToplevel, output: Option<wayland.client.Output>) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(11, [.Object(if output is .Some(object) { object.proxy.at } else { 0 })])
+    let _ = o.proxy.send_words(11, XDG_TOPLEVEL_SET_FULLSCREEN_SHAPE, [if output is .Some(object) { object.proxy.at } else { 0 }])
 }
+
+priv const XDG_TOPLEVEL_UNSET_FULLSCREEN_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `xdg_toplevel.unset_fullscreen`: unset the window as fullscreen
 ///
@@ -1096,8 +1162,10 @@ pub fn XdgToplevel.set_fullscreen(o: XdgToplevel, output: Option<wayland.client.
 /// The client must also acknowledge the configure when committing the new
 /// content (see ack_configure).
 pub fn XdgToplevel.unset_fullscreen(o: XdgToplevel) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(12, [])
+    let _ = o.proxy.send_words(12, XDG_TOPLEVEL_UNSET_FULLSCREEN_SHAPE, [])
 }
+
+priv const XDG_TOPLEVEL_SET_MINIMIZED_SHAPE: wayland.Shape = wayland.Shape.of("")
 
 /// `xdg_toplevel.set_minimized`: set the window as minimized
 ///
@@ -1110,7 +1178,7 @@ pub fn XdgToplevel.unset_fullscreen(o: XdgToplevel) needs { std.Unsafe, wayland.
 /// also work with live previews on windows in Alt-Tab, Expose or
 /// similar compositor features.
 pub fn XdgToplevel.set_minimized(o: XdgToplevel) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(13, [])
+    let _ = o.proxy.send_words(13, XDG_TOPLEVEL_SET_MINIMIZED_SHAPE, [])
 }
 
 /// What the server says about a `xdg_toplevel`.
@@ -1207,14 +1275,17 @@ pub enum XdgToplevelEvent {
     WmCapabilities { capabilities: Vec<u8> }
 }
 
+/// What the messages of a `xdg_toplevel` have as their interface.
+pub const XDG_TOPLEVEL_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("xdg_toplevel")
+
 /// The event, if it is for a `xdg_toplevel`.
 pub fn XdgToplevelEvent.of(m: wayland.client.Event) -> Option<XdgToplevelEvent> {
-    if m.interface != "xdg_toplevel" { return .None }
+    if m.interface != XDG_TOPLEVEL_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.Configure { width: m.args[0].int(), height: m.args[1].int(), states: m.args[2].bytes() }),
+        0 => .Some(.Configure { width: m.args.int(0), height: m.args.int(1), states: m.args.bytes(2) }),
         1 => .Some(.Close),
-        2 => .Some(.ConfigureBounds { width: m.args[0].int(), height: m.args[1].int() }),
-        3 => .Some(.WmCapabilities { capabilities: m.args[0].bytes() }),
+        2 => .Some(.ConfigureBounds { width: m.args.int(0), height: m.args.int(1) }),
+        3 => .Some(.WmCapabilities { capabilities: m.args.bytes(0) }),
         _ => .None,
     }
 }
@@ -1261,6 +1332,8 @@ pub fn XdgPopup.interface() -> wayland.Interface needs { std.Unsafe, wayland.C }
 /// The object at this address, or nothing if it is 0.
 pub fn XdgPopup.from_address(at: u64) -> Option<XdgPopup> { if at == 0 { .None } else { .Some(XdgPopup { proxy: wayland.client.Proxy { at } }) } }
 
+priv const XDG_POPUP_DESTROY_SHAPE: wayland.Shape = wayland.Shape.of("")
+
 /// `xdg_popup.destroy`: remove xdg_popup interface
 ///
 /// This destroys the popup. Explicitly destroying the xdg_popup
@@ -1269,8 +1342,10 @@ pub fn XdgPopup.from_address(at: u64) -> Option<XdgPopup> { if at == 0 { .None }
 /// If this xdg_popup is not the "topmost" popup, the
 /// xdg_wm_base.not_the_topmost_popup protocol error will be sent.
 pub fn XdgPopup.destroy(o: XdgPopup) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(0, [], wayland.client.MARSHAL_DESTROY)
+    let _ = o.proxy.send_words(0, XDG_POPUP_DESTROY_SHAPE, [], wayland.client.MARSHAL_DESTROY)
 }
+
+priv const XDG_POPUP_GRAB_SHAPE: wayland.Shape = wayland.Shape.of("ou")
 
 /// `xdg_popup.grab`: make the popup take an explicit grab
 ///
@@ -1315,8 +1390,10 @@ pub fn XdgPopup.destroy(o: XdgPopup) needs { std.Unsafe, wayland.C } {
 /// - `seat`: the wl_seat of the user event
 /// - `serial`: the serial of the user event
 pub fn XdgPopup.grab(o: XdgPopup, seat: wayland.client.Seat, serial: u32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(1, [.Object(seat.proxy.at), .Uint(serial)])
+    let _ = o.proxy.send_words(1, XDG_POPUP_GRAB_SHAPE, [seat.proxy.at, serial.to_u64()])
 }
+
+priv const XDG_POPUP_REPOSITION_SHAPE: wayland.Shape = wayland.Shape.of("ou")
 
 /// `xdg_popup.reposition`: recalculate the popup's location
 ///
@@ -1348,7 +1425,7 @@ pub fn XdgPopup.grab(o: XdgPopup, seat: wayland.client.Seat, serial: u32) needs 
 ///
 /// - `token`: reposition request token
 pub fn XdgPopup.reposition(o: XdgPopup, positioner: XdgPositioner, token: u32) needs { std.Unsafe, wayland.C } {
-    let _ = o.proxy.send_request(2, [.Object(positioner.proxy.at), .Uint(token)])
+    let _ = o.proxy.send_words(2, XDG_POPUP_REPOSITION_SHAPE, [positioner.proxy.at, token.to_u64()])
 }
 
 /// What the server says about a `xdg_popup`.
@@ -1404,13 +1481,16 @@ pub enum XdgPopupEvent {
     Repositioned { token: u32 }
 }
 
+/// What the messages of a `xdg_popup` have as their interface.
+pub const XDG_POPUP_INTERFACE: wayland.InterfaceId = wayland.InterfaceId.of("xdg_popup")
+
 /// The event, if it is for a `xdg_popup`.
 pub fn XdgPopupEvent.of(m: wayland.client.Event) -> Option<XdgPopupEvent> {
-    if m.interface != "xdg_popup" { return .None }
+    if m.interface != XDG_POPUP_INTERFACE { return .None }
     match m.opcode {
-        0 => .Some(.Configure { x: m.args[0].int(), y: m.args[1].int(), width: m.args[2].int(), height: m.args[3].int() }),
+        0 => .Some(.Configure { x: m.args.int(0), y: m.args.int(1), width: m.args.int(2), height: m.args.int(3) }),
         1 => .Some(.PopupDone),
-        2 => .Some(.Repositioned { token: m.args[0].uint() }),
+        2 => .Some(.Repositioned { token: m.args.uint(0) }),
         _ => .None,
     }
 }
