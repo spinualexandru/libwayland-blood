@@ -154,10 +154,14 @@ priv fn Connection.build_control(c: Connection) -> u64 needs { std.Unsafe, C } {
 }
 
 /// Reads all the socket has, up to the buffer limit, and returns how many bytes are waiting.
-/// 0 means the other side hung up and nothing is left. -1 sets `errno`.
+/// 0 means that the other side hung up and nothing new came. -1 sets `errno`.
+///
+/// Handle every whole message before the next call. What waits after that is the start of a message, and
+/// 0 also says that the rest of it will never come.
 pub fn Connection.read(c: Connection) -> i32 needs { std.Unsafe, C } {
     let input = c.input()
     if input.len() == 0 { input.rewind() }
+    let before = input.len().to_i32()
     loop {
         let waiting = input.len().to_i32()
         if !input.is_roomy(1) {
@@ -173,7 +177,7 @@ pub fn Connection.read(c: Connection) -> i32 needs { std.Unsafe, C } {
 
         let got = recvmsg_cloexec(c.fd(), msg, MSG_DONTWAIT)
         while got < 0 && errno() == EINTR { got = recvmsg_cloexec(c.fd(), msg, MSG_DONTWAIT) }
-        if got == 0 { return waiting }
+        if got == 0 { return if waiting > before { waiting } else { 0 } }
         if got < 0 { return if errno() == EAGAIN && waiting > 0 { waiting } else { -1 } }
 
         // A read that brings descriptors stops behind them. Any other short one has emptied the socket.

@@ -8,7 +8,7 @@ This compares the port with libwayland at commit [f2ecaa6](https://gitlab.freede
 - **No memory left.** Functions report this as in upstream. A call of the cursor library loses what it had allocated so far. Two things end the program: a line of `WAYLAND_DEBUG`, and the functions that only the port has, such as `next_event`.
 - **Only Linux.** The code for FreeBSD is not ported.
 - **A client that failed.** If an event cannot be sent, because its descriptor is invalid for example, the server cuts the client off before its next request. Upstream handles one more.
-- **The error after a bad event.** If the compositor sends an event that does not exist and hangs up at once, `wl_display_get_error` can return `EAGAIN` where upstream has `EPIPE`.
+- **The error after a bad event.** If the compositor sends an event that does not exist and hangs up at once, `wl_display_get_error` can return `EAGAIN` where upstream has the error that an earlier call left behind, mostly `EPIPE`.
 - **Timers.** Putting a timer off leaves the descriptor of the event loop alone. It becomes ready at the old time then, and dispatching finds nothing to do.
 
 ## Cursor themes
@@ -39,7 +39,7 @@ The output for a valid protocol is the same, byte for byte. These things are dif
 
 ## Bugs of upstream that the port does not have
 
-The first six are confirmed by a test that upstream's C fails and the port passes.
+The first seven are confirmed by a test that upstream's C fails and the port passes.
 
 | Bug | Test |
 | --- | --- |
@@ -49,6 +49,7 @@ The first six are confirmed by a test that upstream's C fails and the port passe
 | `wl_resource_queue_event` sends up to three bytes of old memory after a text or an array. | [fixes-test](tests/fixes-test.c) |
 | A proxy is never freed if it is destroyed while an event that mentions it waits in a queue. | [fixes-test](tests/fixes-test.c) |
 | `wl_proxy_set_queue` crashes on the display itself. | [fixes-test](tests/fixes-test.c) |
+| If a connection ends in the middle of a message, whoever reads from it uses a whole processor forever ([#628](https://gitlab.freedesktop.org/wayland/wayland/-/issues/628)). That can be a client whose compositor is gone, or a compositor whose client only closed the direction in which it sends. | [fixes-test](tests/fixes-test.c) |
 | Without memory for its name, a cursor stays in the theme, and the next `wl_cursor_theme_get_cursor` crashes. | [memory-test](tests/memory-test.c) |
 | Without memory for the resource of a new `wl_buffer`, the freed buffer stays in a list of the client. | Valgrind, with memory-test |
 | A connection that fails for lack of memory loses the names of its two queues. | Valgrind, with memory-test |

@@ -1,4 +1,5 @@
 /* Tests cases that upstream gets wrong. DIFFERENCES.md lists them. */
+#include <errno.h>
 #include <malloc.h>
 
 #include "pair.h"
@@ -135,11 +136,69 @@ moves_the_display_to_a_queue(void)
 	wl_display_disconnect(display);
 }
 
+/* A message that is whole, and the start of one that says it has 16 bytes. */
+static void
+write_one_and_a_half(int fd, uint32_t opcode, uint32_t argument)
+{
+	const uint32_t words[] = {
+		1, 12 << 16 | opcode, argument, 1, 16 << 16, 0
+	};
+
+	CHECK(write(fd, words, sizeof words) == sizeof words);
+}
+
+/* The compositor ends in the middle of an event. The client has to notice, after
+ * what came before that event. Upstream uses a whole processor forever. */
+static void
+client_notices_an_end_inside_an_event(void)
+{
+	int s[2];
+
+	wl_log_set_handler_client(log_handler);
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, s) == 0);
+	display = wl_display_connect_to_fd(s[1]);
+	CHECK(display);
+	write_one_and_a_half(s[0], WL_DISPLAY_DELETE_ID, 4000);
+	close(s[0]);
+	alarm(2);
+	CHECK(wl_display_roundtrip(display) == -1);
+	CHECK(wl_display_get_error(display) == EPIPE);
+	CHECK(strstr(last_log, "4000"));
+	wl_display_disconnect(display);
+}
+
+/* A client stops sending in the middle of a request, but still listens. The same
+ * happens to a compositor then. */
+static void
+server_notices_an_end_inside_a_request(void)
+{
+	char bytes[64];
+	int s[2];
+
+	wl_log_set_handler_server(log_handler);
+	server = wl_display_create();
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, s) == 0);
+	client = wl_client_create(server, s[0]);
+	CHECK(client);
+	write_one_and_a_half(s[1], WL_DISPLAY_SYNC, 2);
+	CHECK(shutdown(s[1], SHUT_WR) == 0);
+	struct wl_event_loop *loop = wl_display_get_event_loop(server);
+	CHECK(wl_event_loop_dispatch(loop, 0) == 0);
+	wl_display_flush_clients(server);
+	/* The answer to the whole request: `done` and `delete_id`. */
+	CHECK(recv(s[1], bytes, sizeof bytes, MSG_DONTWAIT) == 24);
+	CHECK(wl_event_loop_dispatch(loop, 0) == 0);
+	CHECK(wl_list_empty(wl_display_get_client_list(server)));
+	wl_display_destroy(server);
+}
+
 static const struct test tests[] = {
 	TEST(flushes_when_a_client_takes_another_along),
 	TEST(frees_what_waiting_events_mention),
 	TEST(sends_zeros_as_padding),
 	TEST(moves_the_display_to_a_queue),
+	TEST(client_notices_an_end_inside_an_event),
+	TEST(server_notices_an_end_inside_a_request),
 };
 
 int
