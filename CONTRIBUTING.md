@@ -19,6 +19,7 @@ These comparisons with upstream's C were made by hand and are not part of `make 
 
 - The scanner gives the same output and exit status in 640 runs over 80 protocol files.
 - `WAYLAND_DEBUG` prints the same lines for a session that uses every kind of argument.
+- A million random sessions, with broken messages, split reads and clients that hang up, do the same apart from what [DIFFERENCES.md](DIFFERENCES.md) lists. That goes for the bytes, the callbacks, the log lines, the errors and the descriptors that stay open.
 - Weston 14 with 12 demo programs looks the same to the pixel, with the port on either side of the connection or on both. All 20 demo programs end the same way, and so do 8 programs of GTK 3 and GTK 4.
 - All built-in cursors and Adwaita at nine sizes are the same, and so are thousands of damaged cursor files, except for three.
 - Valgrind finds no invalid access in any of the C test programs, even while memory runs out.

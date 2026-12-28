@@ -9,6 +9,7 @@ This compares the port with libwayland at commit [f2ecaa6](https://gitlab.freede
 - **Only Linux.** The code for FreeBSD is not ported.
 - **A client that failed.** If an event cannot be sent, because its descriptor is invalid for example, the server cuts the client off before its next request. Upstream handles one more.
 - **The error after a bad event.** If the compositor sends an event that does not exist and hangs up at once, `wl_display_get_error` can return `EAGAIN` where upstream has the error that an earlier call left behind, mostly `EPIPE`.
+- **A client that goes away during a flush.** If `wl_display_flush_clients` drops a client, and a listener for that sends an event to another one, the event goes out in the same call. Upstream can leave it for the next one.
 - **Timers.** Putting a timer off leaves the descriptor of the event loop alone. It becomes ready at the old time then, and dispatching finds nothing to do.
 
 ## Cursor themes
