@@ -1,6 +1,6 @@
 # libwayland-blood
 
-A Blood 0.0.25 port of [libwayland 1.26.90](https://gitlab.freedesktop.org/wayland/wayland/-/tree/f2ecaa61a3a82944ae069de5413104ab7ba2109f) for Linux: the client, server, cursor and EGL libraries, and `wayland-scanner`.
+A Blood 0.0.26 port of [libwayland 1.26.90](https://gitlab.freedesktop.org/wayland/wayland/-/tree/f2ecaa61a3a82944ae069de5413104ab7ba2109f) for Linux: the client, server, cursor and EGL libraries, and `wayland-scanner`.
 
 - **C programs** run on it without being compiled again. `make` builds shared libraries with upstream's names, symbols and struct layouts. Weston, GTK 3, GTK 4 and upstream's own test programs work with them.
 - **Blood programs** use the `wayland` package. It has upstream's functions as methods, and `wayland-scanner` can write typed Blood code for any protocol.
@@ -14,7 +14,7 @@ The libraries depend on the C library only. Upstream also needs libffi, and expa
 
 ![Rings around a mouse pointer, drawn by the window example](examples/media/rings.png)
 
-Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 16 or newer, a C compiler and Make. If you already have Blood, `blood toolchain install 0.0.25` installs the version pinned in [workspace.blood](workspace.blood). On Ubuntu:
+Install [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), Clang 16 or newer, a C compiler and Make. If you already have Blood, `blood toolchain install 0.0.26` installs the version pinned in [workspace.blood](workspace.blood). On Ubuntu:
 
 ```sh
 sudo apt-get install build-essential clang
@@ -72,7 +72,7 @@ Blood only lets packages of your own workspace follow raw addresses, so this can
 
 ```blood
 // workspace.blood
-Workspace { members: ["app", "libwayland-blood"], toolchain: "0.0.25" }
+Workspace { members: ["app", "libwayland-blood"], toolchain: "0.0.26" }
 ```
 
 ```blood
@@ -180,10 +180,10 @@ The times are for both sides together, with client and server in one process on 
 
 - **Messages** go straight into and out of the buffer of the connection. Only sending a file descriptor still takes a closure on the heap, as every message does upstream.
 - **Real programs** gain less, because they do something else between two messages. The libraries then mostly wait for memory, and touch less of it than upstream: they need about 40% fewer cycles each time a program wakes up. In Weston, the server library needs a third fewer.
-- **Blood programs** gain as much. The scanner knows the arguments of every message, so the check of a signature happens at compile time. With the typed functions, a request with four numbers takes 132 ns from the call on one side to the value on the other.
+- **Blood programs** gain as much. The scanner knows the arguments of every message, so the check of a signature happens at compile time. With the typed functions, a request with four numbers takes 110 ns from the call on one side to the value on the other.
 - **Cursors** are read when a program first asks for them.
 
-The files are larger than upstream's, as each contains the parts of Blood's standard library that it uses. Stripped, the client library has 364 kB instead of 81, the server library 388 instead of 102, the cursor library 396 instead of 36, the EGL library 92 instead of 14, and the scanner 686 instead of 51.
+The files are larger than upstream's, as each contains the parts of Blood's standard library that it uses. Stripped, the client library has 364 kB instead of 81, the server library 388 instead of 102, the cursor library 392 instead of 36, the EGL library 92 instead of 14, and the scanner 682 instead of 51.
 
 ## Differences from upstream
 
