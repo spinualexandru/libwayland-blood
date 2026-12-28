@@ -214,6 +214,15 @@ These comparisons with upstream's C were made by hand and are not part of `make 
 - All built-in cursors and Adwaita at nine sizes are the same, and so are thousands of damaged cursor files, except for three.
 - Valgrind finds no invalid access in any of the C test programs, even while memory runs out.
 
+### Another version of Blood
+
+```sh
+make upgrade                   # to the latest release
+make upgrade VERSION=X.Y.Z     # or to this one
+```
+
+This runs [upgrade.sh](upgrade.sh). It installs that version, updates the packages and the pinned versions, applies Blood's own migrations, builds everything and runs all the tests. At the end it says if code had to change, or what fails and needs work by hand. It starts only without uncommitted changes, and commits nothing itself.
+
 ## Source layout
 
 - [src](src) is the `wayland` package: the shared core, and [client](src/client), [server](src/server), [cursor](src/cursor) and [egl](src/egl) on top of it. The two `protocol.blood` files are generated.

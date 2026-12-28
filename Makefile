@@ -8,6 +8,7 @@
 #   make video      runs them and makes the video again; needs FFmpeg
 #   make test       every test; needs an upstream checkout in $(UPSTREAM)
 #   make protocol   writes the generated code that is in the repository again
+#   make upgrade    moves to the latest Blood, or to VERSION, and tests that
 
 UPSTREAM ?= ../libwayland
 BLOOD ?= blood
@@ -216,3 +217,9 @@ $(TEST_RUNTIME_DIR):
 	mkdir -p -m 700 $@
 
 include tests/port.mk tests/upstream.mk
+
+## Another version of Blood
+
+.PHONY: upgrade
+upgrade:
+	@BLOOD='$(BLOOD)' UPSTREAM='$(UPSTREAM)' sh upgrade.sh $(VERSION)
