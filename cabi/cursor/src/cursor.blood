@@ -47,7 +47,9 @@ pub fn wl_cursor_theme_destroy(theme: wayland.cursor.Theme) {
 
 @export("wl_cursor_theme_get_cursor")
 pub fn wl_cursor_theme_get_cursor(theme: wayland.cursor.Theme, name: u64) -> wayland.cursor.Cursor {
-    provide { std.Unsafe, wayland.C } { theme.cursor(wayland.c_bytes(name).into_str_lossy()) }
+    provide { std.Unsafe, wayland.C, ClientLibrary, std.sys.SystemFs } {
+        provide { Requests.Linked } { theme.cursor(wayland.c_bytes(name).into_str_lossy()) }
+    }
 }
 
 @export("wl_cursor_image_get_buffer")

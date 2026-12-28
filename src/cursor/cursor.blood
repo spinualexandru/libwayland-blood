@@ -1,7 +1,8 @@
 // Port of libwayland's cursor/wayland-cursor.c and cursor/os-compatibility.c.
 //
-// A theme is loaded as a whole. Its pictures go into one file that the compositor maps too, and
-// become buffers when they are asked for.
+// A cursor is read when somebody asks for it. Its pictures go into one file that the compositor maps
+// too, and become buffers when they are asked for. Upstream reads the whole theme at the start: 63
+// files with 240 pictures for the one or two that most programs show.
 namespace wayland.cursor
 
 /// The client library as this one uses it. Programs provide [[Requests.Live]], which is the port's
@@ -30,7 +31,7 @@ pub layer Requests.Live: Requests needs { std.Unsafe, wayland.C } {
 @repr(transparent)
 pub struct Theme { pub at: u64 }
 
-priv const THEME_SIZE: u64 = 40
+priv const THEME_SIZE: u64 = 56
 
 pub fn Theme.is_null(t: Theme) -> bool { t.at == 0 }
 /// The first cursor of a linked list.
@@ -47,6 +48,11 @@ priv fn Theme.set_size(t: Theme, size: u32) needs { std.Unsafe } { wayland.store
 priv fn Theme.used(t: Theme) -> u32 needs { std.Unsafe } { wayland.load(t.at, 28) }
 priv fn Theme.set_used(t: Theme, used: u32) needs { std.Unsafe } { wayland.store(t.at, 28, used) }
 priv fn Theme.fd(t: Theme) -> i32 needs { std.Unsafe } { wayland.load(t.at, 32) }
+/// The files with the theme's cursors: for each the name and the path, both with a NUL behind them.
+/// An empty name is the end. 0 if there are none.
+priv fn Theme.files(t: Theme) -> u64 needs { std.Unsafe } { wayland.load(t.at, 40) }
+/// How many pixels high the cursors should be.
+priv fn Theme.height(t: Theme) -> u32 needs { std.Unsafe } { wayland.load(t.at, 48) }
 
 /// `struct wl_cursor`: a cursor with one picture, or several if it is animated. Its pictures and its
 /// name are in the same allocation.
@@ -89,6 +95,8 @@ priv fn Image.offset(i: Image) -> u32 needs { std.Unsafe } { wayland.load(i.at, 
 /// The cursors of the theme called `name`, `size` pixels high or as close to that as the theme has
 /// them. Without that theme these are the cursors of `default`, or else built-in ones. The theme is
 /// null if `size` is not positive or too large, or if there is no memory to share.
+///
+/// The files of the theme have to stay until the program has asked for the cursors it needs.
 pub fn Theme.load(name: str, size: i32, shm: wayland.client.Shm, icon_dir: str = ICON_DIR) -> Theme needs { std.Unsafe, wayland.C, std.sys.Env, std.sys.Fs, Requests } {
     let none = Theme { at: 0 }
     // The pool starts out with room for one picture.
@@ -100,11 +108,10 @@ pub fn Theme.load(name: str, size: i32, shm: wayland.client.Shm, icon_dir: str =
         return none
     }
 
-    t.add_theme(name, size.to_u32(), icon_dir)
-    if t.first().is_null() && name != "default" { t.add_theme("default", size.to_u32(), icon_dir) }
-    if t.first().is_null() {
+    wayland.store(t.at, 48, size.to_u32())
+    if !t.find(name, icon_dir) && (name == "default" || !t.find("default", icon_dir)) {
         for d in DRAWINGS {
-            for n in d.names { t.add(n, [draw(d)]) }
+            for n in d.names { let _ = t.add(n, [draw(d)]) }
         }
     }
     t
@@ -125,32 +132,64 @@ pub fn Theme.destroy(t: Theme) needs { std.Unsafe, wayland.C, Requests } {
     Requests.destroy(t.pool(), wayland.SHM_POOL_DESTROY)
     let _ = wayland.C.munmap(t.data(), t.size().to_u64())
     let _ = wayland.C.close(t.fd())
+    wayland.C.free(t.files())
     wayland.C.free(t.at)
 }
 
 /// The theme's cursor called `name`, or a null one. It lives as long as the theme.
-pub fn Theme.cursor(t: Theme, name: str) -> Cursor needs { std.Unsafe } {
+pub fn Theme.cursor(t: Theme, name: str) -> Cursor needs { std.Unsafe, wayland.C, std.sys.Fs, Requests } {
     let c = t.first()
     while !c.is_null() && !wayland.c_equals(c.name(), name) { c = c.next() }
+    if !c.is_null() || t.files() == 0 { return c }
+
+    // The first file with this name that can be read is the one to use.
+    let at = t.files()
+    while wayland.load<u8>(at, 0) != 0 {
+        let path = at + wayland.C.strlen(at) + 1
+        if wayland.c_equals(at, name) && t.read(name, wayland.c_bytes(path).into_str_lossy()) { return t.first() }
+        at = path + wayland.C.strlen(path) + 1
+    }
     c
 }
 
-/// Adds the cursors that `name` has and the theme does not have yet.
-priv fn Theme.add_theme(t: Theme, name: str, size: u32, icon_dir: str) needs { std.Unsafe, wayland.C, std.sys.Env, std.sys.Fs, Requests } {
-    for file in find_cursors(name, icon_dir) {
-        if !t.cursor(file.name).is_null() { continue }
-        // A theme can have other files between its cursors.
-        let frames = try { read_cursor(file.path, size)? } catch { std.sys.IoError { .. } | BadCursor {} => continue }
-        t.add(file.name, frames)
+/// Finds the cursors of the theme `name`. False means that it has none. This reads one of them, which
+/// tells whether there are cursors in the files at all, and leaves the others for later.
+priv fn Theme.find(t: Theme, name: str, icon_dir: str) -> bool needs { std.Unsafe, wayland.C, std.sys.Env, std.sys.Fs, Requests } {
+    let files = find_cursors(name, icon_dir)
+    let found = false
+    // Programs start with the usual one. A theme can have other files between its cursors.
+    for usual in [true, false] {
+        for f in files {
+            if found || (f.name == "default" || f.name == "left_ptr") != usual { continue }
+            found = t.read(f.name, f.path)
+        }
     }
+    if !found { return false }
+
+    let list: Vec<u8> = []
+    for f in files {
+        list.push_str("${f.name}\0${f.path}\0")
+    }
+    list.push(0)
+    let at = wayland.C.malloc(list.len())
+    if at != 0 { let _ = wayland.C.copy_in(at, list, list.len()) }
+    wayland.store(t.at, 40, at)
+    true
 }
 
-/// Adds a cursor with the pictures `frames`, up to the first one that there is no room for.
-priv fn Theme.add(t: Theme, name: str, frames: [Frame]) needs { std.Unsafe, wayland.C, Requests } {
+/// Adds the cursor `name` from the file at `path`. False means that there is none in it.
+priv fn Theme.read(t: Theme, name: str, path: str) -> bool needs { std.Unsafe, wayland.C, std.sys.Fs, Requests } {
+    let frames = try { read_cursor(path, t.height())? } catch { std.sys.IoError { .. } | BadCursor {} => return false }
+    t.add(name, frames)
+}
+
+/// Adds a cursor with the pictures `frames`, up to the first one that there is no room for. False
+/// means that it has none.
+priv fn Theme.add(t: Theme, name: str, frames: [Frame]) -> bool needs { std.Unsafe, wayland.C, Requests } {
     let images = CURSOR_SIZE + frames.len() * 8
     let text = images + frames.len() * IMAGE_SIZE
     let c = Cursor { at: wayland.zalloc(text + name.len() + 1) }
-    if c.is_null() { return }
+    if c.is_null() { return false }
 
     let count: u32 = 0
     let total_delay: u32 = 0
@@ -167,7 +206,10 @@ priv fn Theme.add(t: Theme, name: str, frames: [Frame]) needs { std.Unsafe, wayl
         total_delay = total_delay.wrapping_add(f.delay)
         count += 1
     }
-    if count == 0 { return wayland.C.free(c.at) }
+    if count == 0 {
+        wayland.C.free(c.at)
+        return false
+    }
 
     let _ = wayland.C.copy_in(c.at + text, name, name.len())
     wayland.store(c.at, 0, count)
@@ -176,6 +218,7 @@ priv fn Theme.add(t: Theme, name: str, frames: [Frame]) needs { std.Unsafe, wayl
     wayland.store(c.at, 24, total_delay)
     wayland.store(c.at, 32, t.first().at)
     t.set_first(c)
+    true
 }
 
 /// The picture as something to attach to a surface. It belongs to the theme.
