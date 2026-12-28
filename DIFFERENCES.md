@@ -7,11 +7,15 @@ This compares the port with libwayland at commit [f2ecaa6](https://gitlab.freede
 - **Failed checks.** Where an assertion of upstream fails, the client, server and EGL libraries print `libwayland: ` and the reason, and abort as well. This also happens on an overflow or another mistake that C would not notice. The cursor library prints `libwayland-cursor: ` and the reason, and the call returns 0 or `NULL`.
 - **No memory left.** Functions report this as in upstream. A call of the cursor library loses what it had allocated so far. Two things end the program: a line of `WAYLAND_DEBUG`, and the functions that only the port has, such as `next_event`.
 - **Only Linux.** The code for FreeBSD is not ported.
+- **A client that failed.** If an event cannot be sent, because its descriptor is invalid for example, the server cuts the client off before its next request. Upstream handles one more.
+- **The error after a bad event.** If the compositor sends an event that does not exist and hangs up at once, `wl_display_get_error` can return `EAGAIN` where upstream has `EPIPE`.
+- **Timers.** Putting a timer off leaves the descriptor of the event loop alone. It becomes ready at the old time then, and dispatching finds nothing to do.
 
 ## Cursor themes
 
 - A theme is searched once, even if several others inherit from it. The first cursor of a name wins either way, so this can only show in themes that inherit from each other in a circle.
-- A cursor file is not read if the theme already has a cursor of that name. This makes loading faster and changes nothing else.
+- A cursor file is read when a program first asks for the cursor. So it still has to be there then, and `wl_cursor_theme_get_cursor` can send a request that makes the pool larger. Two threads must not call it for one theme at the same time.
+- A cursor file is not read if the theme already has a cursor of that name.
 - `Inherits=` without a name means that there is no parent. Upstream looks for cursors in the folder of all themes then.
 - An `index.theme` with DOS line ends works.
 - Names that are not UTF-8 are ignored.

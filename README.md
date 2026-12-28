@@ -17,7 +17,7 @@ All 195 public functions are ported. The [API index](api.tsv) has the Blood name
 | wayland-util.h | 14 | 10 | 0 | 4 |
 | **Total** | **195** | **178** | **9** | **8** |
 
-Blood cannot define variadic functions, so nine short C functions pack their arguments and call Blood. The inline functions are part of upstream's headers. Blood programs get their own versions of all of these. C also holds the process-wide variables, the log functions and the code that runs after a failed check. Together this is 260 lines of C beside 8,300 lines of Blood. The libraries depend on the C library only. Upstream also needs libffi, and expat and libxml2 for its scanner.
+Blood cannot define variadic functions, so nine short C functions pack their arguments and call Blood. On x86-64, assembly takes the place of the six that send messages: it passes the arguments on as they are. The inline functions are part of upstream's headers. Blood programs get their own versions of all of these. C also holds the process-wide variables, the log functions and the code that runs after a failed check. Together this is 270 lines of C and 100 lines of assembly beside 9,600 lines of Blood. The libraries depend on the C library only. Upstream also needs libffi, and expat and libxml2 for its scanner.
 
 **Blood programs have to provide `std.Unsafe`.** Proxies, resources and buffers live in C memory, where C code can share them, so the compiler cannot find a use after `destroy`.
 
@@ -69,6 +69,8 @@ The look is that of [blood-lang.org](https://blood-lang.org). The [fonts](exampl
 make -j4
 LD_LIBRARY_PATH=$PWD/build/lib gtk4-demo
 ```
+
+If LLVM's `ld.lld` is installed, `make -j4 LTO=thin` also optimizes the libraries at link time. Many messages take up to 30% less time then.
 
 `make install` puts the libraries, the headers, the scanner, the protocol and the pkg-config files where upstream's build puts them. It understands `PREFIX`, `LIBDIR`, `ICONDIR` and `DESTDIR`. The default prefix is `/usr/local`. Most systems load libraries from there first, so the whole desktop would run on the port after that. To try it out, install it into a folder of its own:
 
@@ -152,8 +154,9 @@ In C, messages go to callbacks. Blood programs can do the same with the address 
 
 - `display.next_event()` waits for the next event and returns it. The server's display has it too, and there it tells about new clients, bound globals, requests, and sources of the event loop that are ready.
 - `wayland.client.PointerEvent.of(event)` turns an event into an enum with typed fields, or into `.None` if it belongs to another interface. For the server there is `wayland.server.SurfaceRequest.of(request)` and so on.
+- `display.read_event(mut event)` does the same as `next_event()` in a loop that has to be fast: it uses the same `wayland.client.Event` each time, and copies nothing.
 - A message can carry file descriptors. `event.close_fds()` closes those of a message that you ignore.
-- `send_request`, `send_event` and `wayland.Value` send and read messages of a protocol that is only known at run time.
+- `send_request` and `send_event` send messages of a protocol that is only known at run time, made of `wayland.Value`s. `event.args.value(0)` is the first argument of one that arrived.
 
 A server has to destroy a resource itself when its client asks for that. Only `wl_shm` and its pools and buffers are up to the library.
 
@@ -173,19 +176,24 @@ The code for `wayland.xml` is part of the package. The [window](examples/src/win
 
 The times are for both sides together, with client and server in one process on an AMD EPYC 9354P. Upstream is compiled with `-O2`.
 
-| | C | Blood |
-| --- | ---: | ---: |
-| Request with four numbers | 355 ns | 352 ns |
-| Pointer motion event | 350 ns | 343 ns |
-| Event with a text | 341 ns | 412 ns |
-| Event with a file descriptor | 2.44 µs | 2.47 µs |
-| Region created, filled and destroyed | 1.16 µs | 1.42 µs |
-| Frame request, commit and answer | 1.20 µs | 1.58 µs |
-| Sync there and back | 10.1 µs | 11.0 µs |
-| Adwaita cursors loaded at size 24 | 3.2 ms | 1.8 ms |
-| Adwaita cursors loaded at size 96 | 40 ms | 11 ms |
+| | C | Blood | Blood, `LTO=thin` |
+| --- | ---: | ---: | ---: |
+| Request with four numbers | 389 ns | 95 ns | 90 ns |
+| Pointer motion event | 396 ns | 163 ns | 113 ns |
+| Event with a text | 344 ns | 138 ns | 131 ns |
+| Event with a file descriptor | 2.51 µs | 2.26 µs | 2.29 µs |
+| Region created, filled and destroyed | 1.19 µs | 0.44 µs | 0.37 µs |
+| Frame request, commit and answer | 1.26 µs | 0.59 µs | 0.47 µs |
+| Sync there and back | 11.4 µs | 8.9 µs | 8.8 µs |
+| Timer put off again | 925 ns | 44 ns | 39 ns |
+| Adwaita loaded and three cursors used, size 24 | 6.7 ms | 0.3 ms | 0.3 ms |
+| Adwaita loaded and three cursors used, size 96 | 86 ms | 0.4 ms | 0.4 ms |
 
-The files are larger than upstream's, as each contains the parts of Blood's standard library that it uses. Stripped, the client library has 364 kB instead of 81, the server library 434 instead of 98, the cursor library 315 instead of 36, the EGL library 113 instead of 14, and the scanner 645 instead of 51.
+- **Messages** go straight into and out of the buffer of the connection. Only sending a file descriptor still takes a closure on the heap, as every message does upstream.
+- **Blood programs** save more. The scanner knows the arguments of every message, so the check of a signature happens at compile time. A request with four numbers takes 157 ns from the call on one side to the value on the other, instead of 467 ns before.
+- **Cursors** are read when a program first asks for them.
+
+The files are larger than upstream's, as each contains the parts of Blood's standard library that it uses. Stripped, the client library has 360 kB instead of 81, the server library 405 instead of 102, the cursor library 380 instead of 36, the EGL library 97 instead of 14, and the scanner 584 instead of 51.
 
 ## Differences from upstream
 
