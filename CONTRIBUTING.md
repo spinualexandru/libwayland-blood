@@ -10,7 +10,7 @@ make -j4 test
 
 | Command | What it checks |
 | --- | --- |
-| `make check` | `blood check`, `blood lint` and 74 tests in Blood. |
+| `make check` | `blood check`, `blood lint` and 75 tests in Blood. |
 | `make test-upstream` | Upstream's own tests: the 23 programs of its suite, its scanner test and its two EGL checks. |
 | `make test-port` | What upstream's suite leaves out: shared memory, cursors, EGL windows, `WAYLAND_DEBUG` output, full sockets, the cases that upstream gets wrong, and a session in which each memory allocation fails once. Also the examples, a program built against an installation, the API index, the generated code, and whether the compiler inlines the check for null. |
 | `make test` | All of these. |

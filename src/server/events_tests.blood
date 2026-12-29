@@ -265,6 +265,44 @@ test "a client that asks for nonsense is disconnected" {
     }
 }
 
+test "a client that does not read fails, which only the program can end" {
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            for it_wakes_up in [false, true] {
+                let p = Pair.open()
+                let (_, resource) = p.bind(Seat.create_global(p.server, 10))?
+                let seat = Seat { resource }
+                p.server.flush_clients()
+                assert p.client.pending_output() == 0
+                // A header, the length, and the text with a NUL in whole words.
+                seat.send_name("seat0")
+                assert p.client.pending_output() == 20
+                // With that, the server is also done with the client's request.
+                assert p.server.next_event(0) is .None && p.client.pending_output() == 0
+
+                // The socket takes a lot, and then the buffer fills up.
+                let name = "seat".repeat(250)
+                let most: u64 = 0
+                while !p.client.has_failed() {
+                    most = p.client.pending_output()
+                    seat.send_name(name)
+                }
+                assert most > MIN_BUFFER_SIZE - 1016 && most <= MIN_BUFFER_SIZE
+                assert p.server.next_event(0) is .None && p.client.has_failed()
+
+                if it_wakes_up {
+                    while p.display.next_event(0) is .Some(_) {}
+                    assert p.server.next_event(0) is .Some(.Disconnected { client }) && client == p.client
+                } else {
+                    p.client.destroy()
+                }
+                assert p.server.next_event(0) is .None && p.server.client_list().is_empty()
+                p.close()
+            }
+        }
+    }
+}
+
 test "a client that leaves is reported once" {
     provide { std.Unsafe, wayland.C } {
         provide { wayland.Call } {

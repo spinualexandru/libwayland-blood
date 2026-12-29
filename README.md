@@ -145,6 +145,7 @@ In C, messages go to callbacks. Blood programs can do the same with the address 
 - `wayland.client.PointerEvent.of(event)` turns an event into an enum with typed fields, or into `.None` if it belongs to another interface. For the server there is `wayland.server.SurfaceRequest.of(request)` and so on.
 - `display.read_event(mut event)` does the same as `next_event()` in a loop that has to be fast: it uses the same `wayland.client.Event` each time, and copies nothing.
 - A message can carry file descriptors. `event.close_fds()` closes those of a message that you ignore.
+- `client.pending_output()` is how many bytes wait for a client that reads too slowly, and `client.has_failed()` tells if it is lost. A stuck client can stay connected for long after that, so end it with `client.destroy()`.
 - `send_request` and `send_event` send messages of a protocol that is only known at run time, made of `wayland.Value`s. `event.args.value(0)` is the first argument of one that arrived.
 
 A server has to destroy a resource itself when its client asks for that. Only `wl_shm` and its pools and buffers are up to the library.

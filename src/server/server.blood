@@ -101,8 +101,13 @@ priv const CLIENT_SIZE: u64 = 584
 }
 /// Tells which of two clients connected first.
 @inline(always) priv fn Client.number(c: Client) -> u32 needs { std.Unsafe } { wayland.load(c.at, 36) }
-/// Whether the client gets no more events and will be disconnected after the current request.
-@inline(always) priv fn Client.has_failed(c: Client) -> bool needs { std.Unsafe } { wayland.load(c.at, 32) }
+/// Whether the client is lost: an event could not be sent, or the client did something wrong. It gets no
+/// more events.
+///
+/// If it fails during a request of its own, it is disconnected right after that. Otherwise, that only
+/// happens when it next sends or reads something, or closes the connection, which can take long if it is
+/// stuck. [[Client.destroy]] does not wait for it.
+@inline(always) pub fn Client.has_failed(c: Client) -> bool needs { std.Unsafe } { wayland.load(c.at, 32) }
 @inline(always) priv fn Client.fail(c: Client) needs { std.Unsafe } { wayland.store(c.at, 32, true) }
 @inline(always) priv fn Client.resource_created_signal(c: Client) -> PrivSignal { PrivSignal { at: c.at + 112 } }
 @inline(always) pub fn Client.user_data(c: Client) -> u64 needs { std.Unsafe } { wayland.load(c.at, 240) }
@@ -632,6 +637,11 @@ priv fn Arrived.handle(a: Arrived) needs { wayland.Native } {
 
 /// Sends the events in the client's buffer. [[Display.flush_clients]] does this for every client.
 pub fn Client.flush(c: Client) needs { std.Unsafe, wayland.C } { let _ = c.connection().flush() }
+
+/// How many bytes of events are in the client's buffer. What is left after a flush had no room in the
+/// client's socket, because the client reads too slowly. An event that no longer fits into
+/// [[Client.set_max_buffer_size]] fails the client, see [[Client.has_failed]].
+@inline(always) pub fn Client.pending_output(c: Client) -> u64 needs { std.Unsafe } { c.connection().output().len() }
 
 /// Serves a new client over the connected socket `fd`, which it then owns. This is for sockets the
 /// program opened itself: [[Display.add_socket]] makes clients on its own. A null client means it
