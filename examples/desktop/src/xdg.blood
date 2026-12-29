@@ -1550,7 +1550,7 @@ priv const XDG_SHELL_TABLES: str = """
     """
 
 priv fn xdg_shell_interface(name: str) -> wayland.Interface needs { std.Unsafe, wayland.C } {
-    wayland.Interface.from_tables(XDG_SHELL_TABLES, name) { other =>
+    wayland.Interface.from_scanner(XDG_SHELL_TABLES, name) { other =>
         match other {
             "wl_output" => wayland.client.Output.interface(),
             "wl_seat" => wayland.client.Seat.interface(),

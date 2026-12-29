@@ -10,16 +10,31 @@ priv const INTERFACE_SIZE: u64 = 40
 // its text and the number of interfaces, and then the interfaces.
 priv const ENTRY_SIZE: u64 = 24
 
-/// The interface `name` out of `tables`. For every interface that messages mention and `tables` does
-/// not have, this asks `other`.
+/// A mistake in the text for [[Interface.from_tables]].
+@derive(Eq, Show)
+pub struct BadTables {
+    /// The line, counted from 1.
+    pub line: u64
+    pub problem: str
+}
+
+/// The interface `name` out of `tables`, or [[NO_INTERFACE]] if it is not there. For every interface that
+/// messages mention and `tables` does not have, this asks `other`. One that `other` does not know either
+/// is a mistake.
 ///
 /// `tables` has a line for each interface, with its name, its version, and how many requests and
 /// events follow, one to a line: the name, the signature, and the interface of each object among the
 /// arguments. `-` stands for an object of any interface.
-pub fn Interface.from_tables(tables: str, name: str, other: |str| -> Interface) -> Interface needs { std.Unsafe, C } {
+///
+/// The text can come from anyone, as all of it is checked before it is used. Only the names are up to the
+/// caller: two interfaces with the same name count as the same one. The interfaces stay until the program
+/// ends, once for each text.
+pub fn Interface.from_tables(tables: str, name: str, other: |str| -> Interface) -> Interface needs { std.Unsafe, C } fails { BadTables } {
     let entry = find_entry(tables)
     if entry == 0 {
-        entry = build_entry(tables, other)
+        let described = read_tables(tables)?
+        let others = find_others(described, other)?
+        entry = build_entry(tables, described, others)
         let _ = C.pthread_mutex_lock(C.tables_lock_at().raw())
         store(entry, 0, C.tables_at().read())
         C.tables_at().write(entry)
@@ -32,6 +47,16 @@ pub fn Interface.from_tables(tables: str, name: str, other: |str| -> Interface) 
     NO_INTERFACE
 }
 
+/// [[Interface.from_tables]] for the code that the scanner writes. A mistake in its text ends the program.
+pub fn Interface.from_scanner(tables: str, name: str, other: |str| -> Interface) -> Interface needs { std.Unsafe, C } {
+    try { Interface.from_tables(tables, name, other)? } catch {
+        BadTables { line, problem } => {
+            die(c"line %u of an interface table: %s\n", line, c_string(problem))
+            NO_INTERFACE
+        }
+    }
+}
+
 /// The entry that was made from this text, or 0.
 priv fn find_entry(tables: str) -> u64 needs { std.Unsafe, C } {
     let _ = C.pthread_mutex_lock(C.tables_lock_at().raw())
@@ -41,63 +66,167 @@ priv fn find_entry(tables: str) -> u64 needs { std.Unsafe, C } {
     entry
 }
 
-priv fn build_entry(tables: str, other: |str| -> Interface) -> u64 needs { std.Unsafe, C } {
-    // The interfaces come first, because messages can mention any of them.
-    let known: Vec<Interface> = []
-    let messages: Vec<(Message, u64)> = []
-    let lines = std.text.lines(tables)
+/// An interface as the text describes it.
+priv struct Described {
+    name: str
+    version: i32
+    request_count: u64
+    /// The requests, and then the events.
+    messages: Vec<DescribedMessage>
+}
+
+priv struct DescribedMessage {
+    line: u64
+    name: str
+    signature: str
+    /// The name of each argument's interface. It is `-` for an object of any interface, and for what is no
+    /// object.
+    types: Vec<str>
+}
+
+/// One line of the text, in words.
+priv struct Line {
+    number: u64
+    words: Vec<str>
+}
+
+priv fn Line.wrong(l: Line, problem: str) -> BadTables { BadTables { line: l.number, problem: problem.clone() } }
+
+/// The name at the start of the line.
+priv fn Line.name(l: Line) -> str fails { BadTables } {
+    let name = l.words[0].clone()
+    let end = name.skip_bytes(0, { c => std.text.is_ascii_alnum(c) || c == '_' })
+    if end < name.len() || std.text.is_ascii_digit(name.byte(0)) { fail l.wrong("'$name' is not a valid name") }
+    name
+}
+
+/// The longest name of an interface that fits into the message that binds it. That also has a header, three
+/// numbers, and the length of the name. A longer one would end the connection of each client that binds
+/// it, or even of each that hears of it.
+priv const MAX_NAME: u64 = MAX_MESSAGE_SIZE - 8 - 4 * 4 - 1
+
+/// Reads all of the text and checks it, except for interfaces that it mentions but does not have.
+priv fn read_tables(tables: str) -> Vec<Described> fails { BadTables } {
+    let found: Vec<Described> = []
+    let lines: Vec<Line> = []
+    for text in std.text.lines(tables) { lines.push(Line { number: lines.len() + 1, words: text.split_whitespace() }) }
     let at: u64 = 0
     while at < lines.len() {
-        let words = lines[at].split_whitespace()
+        let l = lines[at]
         at += 1
-        let interface = Interface { at: allocate(INTERFACE_SIZE) }
-        store(interface.at, 0, c_string(words[0]))
-        store(interface.at, 8, number(words[1]))
-        // The requests, and then the events.
-        for i in 0..2u64 {
-            let count = number(words[2 + i])
-            let table = allocate(count.to_u64() * MESSAGE_SIZE)
-            store(interface.at, 12 + i * 12, count)
-            store(interface.at, 16 + i * 16, table)
-            for n in 0..count.to_u64() {
-                messages.push((Message { at: table + n * MESSAGE_SIZE }, at))
-                at += 1
+        if l.words.len() != 4 { fail l.wrong("expected an interface: its name, its version, and how many requests and events it has") }
+        let name = l.name()?
+        if name.len() > MAX_NAME { fail l.wrong("the name is too long") }
+        if found.any({ i => i.name == name }) { fail l.wrong("interface '$name' is there twice") }
+        let version = number(l.words[1]) ?? 0
+        if version == 0 { fail l.wrong("'${l.words[1]}' is not a valid version") }
+        let counts = [number(word) ?? -1 for word in l.words[2..]]
+        if counts[0] < 0 || counts[1] < 0 { fail l.wrong("'${l.words[2]} ${l.words[3]}' are not valid numbers of messages") }
+        let end = at + counts[0].to_u64() + counts[1].to_u64()
+        if end > lines.len() { fail l.wrong("the text ends before the last message of '$name'") }
+
+        let interface = Described { name, version, request_count: counts[0].to_u64(), messages: [] }
+        while at < end {
+            let is_event = interface.messages.len() >= interface.request_count
+            interface.messages.push(lines[at].message(version, is_event)?)
+            at += 1
+        }
+        found.push(interface)
+    }
+    found
+}
+
+/// Reads the line of a message. Its interface has this version.
+priv fn Line.message(l: Line, version: i32, is_event: bool) -> DescribedMessage fails { BadTables } {
+    if l.words.is_empty() { fail l.wrong("expected a message") }
+    let name = l.name()?
+    let signature = if l.words.len() > 1 { l.words[1].clone() } else { "" }
+    let at = signature.skip_bytes(0, { c => std.text.is_ascii_digit(c) })
+    let since = if at == 0 { 1 } else { number(signature[..at]) ?? 0 }
+    if since == 0 || since > version { fail l.wrong("the interface has no version ${signature[..at]}") }
+
+    let types: Vec<str> = []
+    let word: u64 = 2
+    while at < signature.len() {
+        let is_nullable = signature.byte(at) == '?'
+        if is_nullable { at += 1 }
+        let letter = if at < signature.len() { signature.byte(at) } else { 0 }
+        at += 1
+        let fits = match letter {
+            's' | 'o' => true
+            'i' | 'u' | 'f' | 'n' | 'a' | 'h' => !is_nullable
+            _ => false
+        }
+        if !fits { fail l.wrong("'$signature' is not a valid signature") }
+        if letter != 'o' && letter != 'n' {
+            types.push("-")
+            continue
+        }
+        if word == l.words.len() { fail l.wrong("'$name' has more objects than interfaces") }
+        // The client could not tell what it is.
+        if letter == 'n' && is_event && l.words[word] == "-" { fail l.wrong("an event has to name the interface of a new object") }
+        types.push(l.words[word].clone())
+        word += 1
+    }
+    if types.len() > MAX_ARGS { fail l.wrong("'$name' has more than $MAX_ARGS arguments") }
+    if word < l.words.len() { fail l.wrong("'$name' has more interfaces than objects") }
+    DescribedMessage { line: l.number, name, signature, types }
+}
+
+/// The interfaces that messages mention and that are not among the described ones.
+priv fn find_others(described: Vec<Described>, other: |str| -> Interface) -> Vec<(str, Interface)> fails { BadTables } {
+    let others: Vec<(str, Interface)> = []
+    for i in described {
+        for m in i.messages {
+            for name in m.types {
+                if name == "-" || described.any({ i => i.name == name }) || others.any({ o => o.0 == name }) { continue }
+                let interface = other(name)
+                if interface == NO_INTERFACE { fail BadTables { line: m.line, problem: "there is no interface '$name'" } }
+                others.push((name.clone(), interface))
             }
         }
-        known.push(interface)
     }
-    for entry in messages { entry.0.fill(lines[entry.1], known, other) }
+    others
+}
 
-    let entry = allocate(ENTRY_SIZE + known.len() * 8)
+/// Makes the C data for the interfaces. `others` are those that their messages mention besides.
+priv fn build_entry(tables: str, described: Vec<Described>, others: Vec<(str, Interface)>) -> u64 needs { std.Unsafe, C } {
+    let entry = allocate(ENTRY_SIZE + described.len() * 8)
     store(entry, 8, c_string(tables))
-    store(entry, 16, known.len())
-    for i in 0..known.len() { store(entry, ENTRY_SIZE + i * 8, known[i].at) }
+    store(entry, 16, described.len())
+    // The interfaces come first, because messages can mention any of them.
+    let known = others.clone()
+    for n in 0..described.len() {
+        let d = described[n]
+        let event_count = d.messages.len() - d.request_count
+        let i = Interface { at: allocate(INTERFACE_SIZE) }
+        store(i.at, 0, c_string(d.name))
+        store(i.at, 8, d.version)
+        store(i.at, 12, d.request_count.to_i32())
+        store(i.at, 16, allocate(d.request_count * MESSAGE_SIZE))
+        store(i.at, 24, event_count.to_i32())
+        store(i.at, 32, allocate(event_count * MESSAGE_SIZE))
+        store(entry, ENTRY_SIZE + n * 8, i.at)
+        known.push((d.name.clone(), i))
+    }
+    for n in 0..described.len() {
+        let d = described[n]
+        let i = Interface { at: load(entry, ENTRY_SIZE + n * 8) }
+        for k in 0..d.messages.len() {
+            let m = if k < d.request_count { i.method(k.to_u32()) } else { i.event((k - d.request_count).to_u32()) }
+            m.fill(d.messages[k], known)
+        }
+    }
     entry
 }
 
-/// Describes the message on this line.
-priv fn Message.fill(m: Message, line: str, known: Vec<Interface>, other: |str| -> Interface) needs { std.Unsafe, C } {
-    let words = line.split_whitespace()
-    let signature = if words.len() > 1 { words[1].clone() } else { "" }
+priv fn Message.fill(m: Message, described: DescribedMessage, known: Vec<(str, Interface)>) needs { std.Unsafe, C } {
     let types = allocate(MAX_ARGS * 8)
-    store(m.at, 0, c_string(words[0]))
-    store(m.at, 8, c_string(signature))
+    store(m.at, 0, c_string(described.name))
+    store(m.at, 8, c_string(described.signature))
     store(m.at, 16, types)
-
-    let word: u64 = 2
-    let arg = next_argument(m.signature())
-    let i: u64 = 0
-    while arg.kind != .End {
-        if arg.kind == .Object || arg.kind == .NewId {
-            let name = words[word]
-            word += 1
-            if name != "-" {
-                let interface = known.find({ i => c_equals(i.name(), name) }) ?? other(name)
-                store(types, i * 8, interface.at)
-            }
-        }
-        i += 1
-        arg = next_argument(arg.rest)
+    for i in 0..described.types.len() {
+        if known.find({ k => k.0 == described.types[i] }) is .Some(found) { store(types, i * 8, found.1.at) }
     }
 }
 
@@ -109,4 +238,8 @@ priv fn allocate(size: u64) -> u64 needs { C } {
     at
 }
 
-priv fn number(word: str) -> i32 { try { std.text.parse_u64(word)?.to_i32() } catch { std.Malformed { .. } | std.Overflow { .. } => 0 } }
+/// The number that the word is, if C has room for it.
+priv fn number(word: str) -> Option<i32> {
+    let n = try { std.text.parse_u64(word)? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    if n <= std.i32.MAX.to_u64() { .Some(n.to_i32()) } else { .None }
+}

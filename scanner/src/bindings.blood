@@ -441,7 +441,7 @@ priv fn Bindings.push_tables(b: Bindings, mut out: str, p: Protocol) {
 
     let others = [other.clone() for other in p.used_interfaces() if !b.own.contains(other)]
     out.push("priv fn ${p.name}_interface(name: str) -> wayland.Interface needs { std.Unsafe, wayland.C } {\n")
-    out.push("    wayland.Interface.from_tables(${name}_TABLES, name) { ")
+    out.push("    wayland.Interface.from_scanner(${name}_TABLES, name) { ")
     if others.is_empty() {
         out.push("_ => wayland.NO_INTERFACE }\n}\n")
         return

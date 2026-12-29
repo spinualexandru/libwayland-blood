@@ -10,7 +10,7 @@ make -j4 test
 
 | Command | What it checks |
 | --- | --- |
-| `make check` | `blood check`, `blood lint` and 75 tests in Blood. |
+| `make check` | `blood check`, `blood lint` and 76 tests in Blood. |
 | `make test-upstream` | Upstream's own tests: the 23 programs of its suite, its scanner test and its two EGL checks. |
 | `make test-port` | What upstream's suite leaves out: shared memory, cursors, EGL windows, `WAYLAND_DEBUG` output, full sockets, the cases that upstream gets wrong, and a session in which each memory allocation fails once. Also the examples, a program built against an installation, the API index, the generated code, and whether the compiler inlines the check for null. |
 | `make test` | All of these. |
@@ -42,7 +42,7 @@ This runs [upgrade.sh](upgrade.sh). It installs that version, updates the packag
 - [protocol](protocol) has upstream's `wayland.xml` and `wayland.dtd`. After a change to these or to the scanner, `make protocol` writes the generated code again.
 - [examples](examples) has the programs that the [README](README.md#run-the-examples) shows, and [tests](tests) what `make test` runs.
 
-Blood cannot define variadic functions, so nine short C functions pack their arguments and call Blood. On x86-64, assembly takes the place of the six that send messages: it passes the arguments on as they are. The inline functions are part of upstream's headers. Blood programs get their own versions of all of these. C also holds the process-wide variables, the log functions and the code that runs after a failed check. Together this is 270 lines of C and 100 lines of assembly beside 9,900 lines of Blood.
+Blood cannot define variadic functions, so nine short C functions pack their arguments and call Blood. On x86-64, assembly takes the place of the six that send messages: it passes the arguments on as they are. The inline functions are part of upstream's headers. Blood programs get their own versions of all of these. C also holds the process-wide variables, the log functions and the code that runs after a failed check. Together this is 270 lines of C and 100 lines of assembly beside 10,000 lines of Blood.
 
 | Header | Public functions | In Blood | Variadic, in C | Inline in the header |
 | --- | ---: | ---: | ---: | ---: |

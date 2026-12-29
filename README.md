@@ -147,6 +147,7 @@ In C, messages go to callbacks. Blood programs can do the same with the address 
 - A message can carry file descriptors. `event.close_fds()` closes those of a message that you ignore.
 - `client.pending_output()` is how many bytes wait for a client that reads too slowly, and `client.has_failed()` tells if it is lost. A stuck client can stay connected for long after that, so end it with `client.destroy()`.
 - `send_request` and `send_event` send messages of a protocol that is only known at run time, made of `wayland.Value`s. `event.args.value(0)` is the first argument of one that arrived.
+- `wayland.Interface.from_tables` makes the interfaces of such a protocol from a short text. The text can come from anyone: if something is wrong with it, you get the line and the mistake.
 
 A server has to destroy a resource itself when its client asks for that. Only `wl_shm` and its pools and buffers are up to the library.
 

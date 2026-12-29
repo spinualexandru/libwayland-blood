@@ -4402,5 +4402,5 @@ priv const WAYLAND_TABLES: str = """
     """
 
 priv fn wayland_interface(name: str) -> wayland.Interface needs { std.Unsafe, wayland.C } {
-    wayland.Interface.from_tables(WAYLAND_TABLES, name) { _ => wayland.NO_INTERFACE }
+    wayland.Interface.from_scanner(WAYLAND_TABLES, name) { _ => wayland.NO_INTERFACE }
 }

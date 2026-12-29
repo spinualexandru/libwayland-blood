@@ -42,13 +42,78 @@ test "interfaces can mention each other and those of another table" {
         let first = Interface.from_tables(tables, "first") { other =>
             asked.push(other.clone())
             buffer_interface()
-        }
+        }?
         assert asked == ["elsewhere"]
         assert describe(first) == "first 3\nmake n since 1 second\ntake 3?o?ofa since 3 first wl_buffer - -\n"
         let second = first.method(0).created_type()
         assert describe(second) == "second 1\nany so since 1 - -\n"
-        assert Interface.from_tables(tables, "second") { _ => NO_INTERFACE } == second
-        assert Interface.from_tables(tables, "third") { _ => NO_INTERFACE } == NO_INTERFACE
+        assert Interface.from_tables(tables, "second") { _ => NO_INTERFACE }? == second
+        assert Interface.from_tables(tables, "third") { _ => NO_INTERFACE }? == NO_INTERFACE
+    }
+}
+
+/// The mistake in this text. Only the interface `known` is somewhere else.
+priv fn mistake_in(tables: str) -> Option<BadTables> needs { std.Unsafe, C } {
+    try {
+        let _ = Interface.from_tables(tables, "a") { name => if name == "known" { buffer_interface() } else { NO_INTERFACE } }?
+        .None
+    } catch { mistake => .Some(mistake) }
+}
+
+test "a mistake in the text of interfaces is reported" {
+    let expected = "expected an interface: its name, its version, and how many requests and events it has"
+    let most = "i".repeat(20)
+    provide { std.Unsafe, C } {
+        for (tables, line, problem) in [
+            // The line of an interface.
+            ("a 1 0", 1u64, expected.clone()),
+            ("a 1 0 0 0", 1, expected.clone()),
+            ("a 1 0 0\n\nb 1 0 0", 2, expected.clone()),
+            ("a 1 1 0\nm\nn", 3, expected.clone()),
+            ("a-b 1 0 0", 1, "'a-b' is not a valid name"),
+            ("1a 1 0 0", 1, "'1a' is not a valid name"),
+            ("ä 1 0 0", 1, "'ä' is not a valid name"),
+            ("a\0b 1 0 0", 1, "'a\0b' is not a valid name"),
+            ("${"a".repeat(4072)} 1 0 0", 1, "the name is too long"),
+            ("a 1 0 0\na 2 0 0", 2, "interface 'a' is there twice"),
+            ("a 0 0 0", 1, "'0' is not a valid version"),
+            ("a -1 0 0", 1, "'-1' is not a valid version"),
+            ("a 2147483648 0 0", 1, "'2147483648' is not a valid version"),
+            ("a 1 x 0", 1, "'x 0' are not valid numbers of messages"),
+            ("a 1 0 99999999999999999999", 1, "'0 99999999999999999999' are not valid numbers of messages"),
+            ("a 1 1 1\nm", 1, "the text ends before the last message of 'a'"),
+            ("a 1 2147483647 2147483647\nm", 1, "the text ends before the last message of 'a'"),
+            // The line of a message.
+            ("a 1 1 0\n\n", 2, "expected a message"),
+            ("a 1 1 0\nm!", 2, "'m!' is not a valid name"),
+            ("a 1 2 0\nm u\nn x", 3, "'x' is not a valid signature"),
+            ("a 1 1 0\nm u?", 2, "'u?' is not a valid signature"),
+            ("a 1 1 0\nm ?u", 2, "'?u' is not a valid signature"),
+            ("a 1 1 0\nm ??s", 2, "'??s' is not a valid signature"),
+            ("a 3 1 0\nm u2", 2, "'u2' is not a valid signature"),
+            ("a 2 1 0\nm 3u", 2, "the interface has no version 3"),
+            ("a 2 1 0\nm 0", 2, "the interface has no version 0"),
+            ("a 2147483647 1 0\nm 2147483648", 2, "the interface has no version 2147483648"),
+            ("a 1 1 0\nm ${most}u", 2, "'m' has more than 20 arguments"),
+            // The interfaces of its objects.
+            ("a 1 1 0\nm oo a", 2, "'m' has more objects than interfaces"),
+            ("a 1 1 0\nm o a a", 2, "'m' has more interfaces than objects"),
+            ("a 1 1 0\nm u a", 2, "'m' has more interfaces than objects"),
+            ("a 1 0 1\nm n -", 2, "an event has to name the interface of a new object"),
+            ("a 1 1 0\nm oo known b", 2, "there is no interface 'b'"),
+        ] {
+            assert mistake_in(tables) == .Some(BadTables { line, problem: problem.clone() })
+        }
+
+        // These are fine, just.
+        for tables in [
+            "",
+            "${"a".repeat(4071)} 2147483647 0 0",
+            "a 1 1 0\r\nm $most\r\n",
+            "a 2 2 1\n  m 2sun -\n\tn ?o?sfah known\ne n a",
+        ] {
+            assert mistake_in(tables) is .None
+        }
     }
 }
 
