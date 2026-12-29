@@ -224,7 +224,7 @@ pub fn Args.value(a: Args, i: u64) -> Value requires i < a.len() {
 /// Closes the descriptors among the arguments.
 pub fn Args.close_fds(a: Args) needs { C } {
     for i in 0..a.len() {
-        if a.has(i, FD) { let _ = C.close(a.fd(i)) }
+        if a.has(i, FD) { close_received(a.fd(i)) }
     }
 }
 

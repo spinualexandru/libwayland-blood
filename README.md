@@ -145,6 +145,7 @@ In C, messages go to callbacks. Blood programs can do the same with the address 
 - `wayland.client.PointerEvent.of(event)` turns an event into an enum with typed fields, or into `.None` if it belongs to another interface. For the server there is `wayland.server.SurfaceRequest.of(request)` and so on.
 - `display.read_event(mut event)` does the same as `next_event()` in a loop that has to be fast: it uses the same `wayland.client.Event` each time, and copies nothing.
 - A message can carry file descriptors. `event.close_fds()` closes those of a message that you ignore.
+- The file behind a descriptor can be on a file system that a program serves itself. Whoever reads or closes it then waits for that program. `wayland.may_be_on_fuse(fd)` tells you about such a file, and `wayland.close_received(fd)` closes it without waiting. As shared memory, the library itself refuses it.
 - `client.pending_output()` is how many bytes wait for a client that reads too slowly, and `client.has_failed()` tells if it is lost. A stuck client can stay connected for long after that, so end it with `client.destroy()`.
 - `send_request` and `send_event` send messages of a protocol that is only known at run time, made of `wayland.Value`s. `event.args.value(0)` is the first argument of one that arrived.
 - `wayland.Interface.from_tables` makes the interfaces of such a protocol from a short text. The text can come from anyone: if something is wrong with it, you get the line and the mistake.
@@ -185,7 +186,7 @@ The times are for both sides together, with client and server in one process on 
 - **Blood programs** gain as much. The scanner knows the arguments of every message, so the check of a signature happens at compile time. With the typed functions, a request with four numbers takes 110 ns from the call on one side to the value on the other.
 - **Cursors** are read when a program first asks for them.
 
-The files are larger than upstream's, as each contains the parts of Blood's standard library that it uses. Stripped, the client library has 364 kB instead of 81, the server library 388 instead of 102, the cursor library 392 instead of 36, the EGL library 92 instead of 14, and the scanner 682 instead of 51.
+The files are larger than upstream's, as each contains the parts of Blood's standard library that it uses. Stripped, the client library has 364 kB instead of 81, the server library 388 instead of 102, the cursor library 396 instead of 36, the EGL library 92 instead of 14, and the scanner 682 instead of 51.
 
 ## Differences from upstream
 

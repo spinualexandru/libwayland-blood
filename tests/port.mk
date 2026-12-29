@@ -3,7 +3,7 @@
 
 P := $B/port-tests
 
-PORT_TESTS := shm-test cursor-test egl-test trap-test trace-test logger-test stream-test fixes-test memory-test
+PORT_TESTS := shm-test fuse-test cursor-test egl-test trap-test trace-test logger-test stream-test fixes-test memory-test
 PORT_CHECKS := $(PORT_TESTS:%=run-%) run-examples check-install check-api check-inlined check-protocol check-entries check-dtd
 
 .PHONY: test-port $(PORT_CHECKS)
@@ -12,6 +12,7 @@ test-port: $(PORT_CHECKS)
 PORT_CFLAGS := -O1 -g -D_GNU_SOURCE -Wall -Wextra -Wno-deprecated-declarations -Icabi/include -I$(GEN)
 
 $P/shm-test: $(CLIENT) $(SERVER)
+$P/fuse-test: $(CLIENT) $(SERVER)
 $P/cursor-test: $(CLIENT) $(SERVER) $(CURSOR)
 $P/egl-test: $(EGL)
 $P/trap-test: $(CLIENT)

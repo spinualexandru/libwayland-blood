@@ -1,0 +1,110 @@
+// Files that another program serves. Linux lets any program do that with a file system of its own
+// (FUSE), and whoever uses a file there waits for the program, which may never answer. Upstream does
+// not look out for this.
+namespace wayland
+
+priv const O_CLOEXEC: i32 = 0o2000000
+/// Room for the longest path that this uses.
+priv const PATH_SIZE: u64 = 40
+/// How many pieces of 4 KB this reads of the mounts that a client knows. In a container a client can make
+/// as many as it likes, and then it would take long to read them all.
+priv const LONGEST_LIST: u64 = 16
+
+/// `AT_EMPTY_PATH | AT_STATX_DONT_SYNC`: about the descriptor itself, and only what the kernel remembers.
+priv const STATX_FLAGS: i32 = 0x5000
+priv const STATX_TYPE: u32 = 1
+priv const STATX_MNT_ID: u32 = 0x1000
+
+/// Whether the file may be on a file system that a program serves. Then it can take forever to read it or
+/// its memory, to ask the system about it, and even to close it. This function never waits, because it
+/// only asks the kernel.
+///
+/// A mount in a container is not known outside of it. `pid` is a process that may know it, such as the
+/// client that sent the file. If the mount is not among the first few hundred of that process either, the
+/// answer is yes.
+pub fn may_be_on_fuse(fd: i32, pid: i32 = 0) -> bool needs { C } {
+    // Memory has seals, even if none of them is set.
+    if C.fcntl(fd, F_GET_SEALS, 0) != -1 { return false }
+    // Pipes, sockets and the like have a name here that is no path.
+    let path: [u8; 40] = [0; 40]
+    let start: [u8; 1] = [0]
+    let _ = C.print_path(mut path, PATH_SIZE, c"/proc/self/fd/%d", fd.to_u64())
+    if C.readlink(path, mut start, 1) == 1 && start[0] != '/' { return false }
+
+    // `struct statx` begins with what it knows. The mode is in its eighth word, and the mount in the 37th.
+    let info: [u32; 64] = [0; 64]
+    let _ = C.statx(fd, c"", STATX_FLAGS, STATX_TYPE | STATX_MNT_ID, mut info)
+    if info[0] & STATX_TYPE == 0 { return true }
+    // Every file has a type, but a dma-buf has none. That is the memory of a driver.
+    if info[7] & 0xF000 == 0 { return false }
+    let id = info[36].to_u64()
+
+    let _ = C.print_path(mut path, PATH_SIZE, c"/proc/%d/mountinfo", pid.to_u64())
+    let known = find_mount(C.open_path(path, O_CLOEXEC, 0), id, LONGEST_LIST)
+    if known is .None { known = find_mount(C.open_path("/proc/self/mountinfo\0", O_CLOEXEC, 0), id, std.u64.MAX) }
+    known ?? true
+}
+
+/// Whether the mount with this number is of FUSE. That is nothing if it is not in the first pieces of the
+/// list of mounts. Closes the list. This does without memory of its own, as that can run out.
+priv fn find_mount(list: i32, id: u64, pieces: u64) -> Option<bool> needs { C } {
+    if list < 0 { return .None }
+    // A line begins with the number. Only the type has a dash between spaces in front of it, as a space
+    // in a path is written as `\040`.
+    let kind = " - fuse"
+    let found: Option<bool> = .None
+    let number: u64 = 0
+    let in_number = true
+    let matched: u64 = 0
+    let piece: [u8; 4096] = [0; 4096]
+    let left = pieces
+    while found is .None && left > 0 {
+        let size = C.read(list, mut piece, 4096)
+        if size <= 0 { break }
+        left -= 1
+        for i in 0..size.to_u64() {
+            let c = piece[i]
+            if c == '\n' {
+                if !in_number && number == id { found = .Some(false) }
+                number = 0
+                in_number = true
+                matched = 0
+            } else if in_number && std.text.is_ascii_digit(c) {
+                number = number * 10 + (c - '0').to_u64()
+            } else {
+                in_number = false
+                if number == id { matched = if c == kind.byte(matched) { matched + 1 } else if c == ' ' { 1 } else { 0 } }
+                if matched == kind.len() { found = .Some(true) }
+            }
+            if found is .Some { break }
+        }
+    }
+    let _ = C.close(list)
+    found
+}
+
+/// Closes a descriptor that another program sent. This never waits for that program, see
+/// [[may_be_on_fuse]].
+pub fn close_received(fd: i32) needs { C } {
+    if may_be_on_fuse(fd) { return close_elsewhere(fd) }
+    let _ = C.close(fd)
+}
+
+/// Closes a file in a thread of its own, which waits for as long as it takes.
+pub fn close_elsewhere(fd: i32) needs { C } {
+    // The signals of the program are not for that thread.
+    let all: [u64; 16] = [std.u64.MAX; 16]
+    let old: [u64; 16] = [0; 16]
+    let thread: [u64; 1] = [0]
+    let _ = C.swap_sigmask(SIG_SETMASK, all, mut old)
+    // If there can be no thread, the file stays open. That is better than to wait.
+    if C.pthread_create(mut thread, 0, C.close_file_at().raw(), fd.to_u64()) == 0 { let _ = C.pthread_detach(thread[0]) }
+    let _ = C.sigprocmask(SIG_SETMASK, old, 0)
+}
+
+/// What the thread of [[close_elsewhere]] does.
+@c_fn("wl_close_file", signal_safe: true)
+pub fn close_file(fd: u64) -> u64 needs { C } {
+    let _ = C.close(fd.to_i32())
+    0
+}

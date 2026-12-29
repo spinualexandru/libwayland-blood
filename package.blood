@@ -15,10 +15,10 @@ Package {
             "connect", "ppoll", "strtol", "unsetenv", "pthread_mutex_*", "pthread_cond_*"
             "read", "epoll_ctl", "epoll_wait", "timerfd_create", "timerfd_settime"
             "signalfd", "sigemptyset", "sigaddset", "sigprocmask", "write", "eventfd", "snprintf"
-            "open", "flock", "lstat", "fstat", "unlink", "bind", "listen"
+            "open", "readlink", "flock", "lstat", "fstat", "statx", "unlink", "bind", "listen"
             "sigaction", "raise", "fcntl", "mmap", "mremap", "munmap"
             "memfd_create", "mkostemp", "posix_fallocate", "ftruncate"
-            "pthread_once", "pthread_key_create", "pthread_getspecific", "pthread_setspecific"
+            "pthread_create", "pthread_detach", "pthread_once", "pthread_key_create", "pthread_getspecific", "pthread_setspecific"
             "clock_gettime", "gettid", "fwrite", "fileno", "isatty"
         ]
         common: Link { c_sources: ["native/globals.c", "native/wayland-protocol.c"] }

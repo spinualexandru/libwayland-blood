@@ -24,6 +24,7 @@ pub shareable extern service C {
     fn strdup(s: u64) -> u64 = "strdup";
     fn atoi(s: u64) -> i32 = "atoi";
     fn snprintf(to: u64, size: u64, fmt: std.ffi.CStr, ...a: u64, b: u64, c: u64, d: u64, e: u64) -> i32 = "snprintf";
+    fn print_path(@ptr mut to: [u8], size: u64, fmt: std.ffi.CStr, ...number: u64) -> i32 = "snprintf";
 
     fn close(fd: i32) -> i32 = "close";
     fn sendmsg(fd: i32, msg: MsgHdr, flags: i32) -> i64 = "sendmsg";
@@ -49,9 +50,12 @@ pub shareable extern service C {
     fn write(fd: i32, @ptr from: [u64], size: u64) -> i64 = "write";
     fn eventfd(count: u32, flags: i32) -> i32 = "eventfd";
     fn open(path: u64, flags: i32, ...mode: u32) -> i32 = "open";
+    fn open_path(@ptr path: [u8], flags: i32, ...mode: u32) -> i32 = "open";
+    fn readlink(@ptr path: [u8], @ptr mut to: [u8], size: u64) -> i64 = "readlink";
     fn flock(fd: i32, op: i32) -> i32 = "flock";
     fn lstat(path: u64, mut to: std.sys.CStat) -> i32 = "lstat";
     fn fstat(fd: i32, mut to: std.sys.CStat) -> i32 = "fstat";
+    fn statx(fd: i32, path: std.ffi.CStr, flags: i32, mask: u32, @ptr mut to: [u32]) -> i32 = "statx";
     fn unlink(path: u64) -> i32 = "unlink";
     fn bind(fd: i32, addr: u64, len: u32) -> i32 = "bind";
     fn listen(fd: i32, backlog: i32) -> i32 = "listen";
@@ -77,6 +81,8 @@ pub shareable extern service C {
     fn unlink_path(@ptr path: [u8]) -> i32 = "unlink";
     fn posix_fallocate(fd: i32, offset: i64, size: i64) -> i32 = "posix_fallocate";
     fn ftruncate(fd: i32, size: i64) -> i32 = "ftruncate";
+    fn pthread_create(@ptr mut thread: [u64], attr: u64, run: u64, arg: u64) -> i32 = "pthread_create";
+    fn pthread_detach(thread: u64) -> i32 = "pthread_detach";
     fn pthread_once(once: u64, init: u64) -> i32 = "pthread_once";
     fn pthread_key_create(key: u64, destroy: u64) -> i32 = "pthread_key_create";
     fn pthread_getspecific(key: u32) -> u64 = "pthread_getspecific";
@@ -114,6 +120,7 @@ pub shareable extern service C {
     @c_symbol("wl_client_on_delete_id") fn client_on_delete_id_at() -> std.ffi.CFn<fn(u64, u64, u32)>;
     @c_symbol("wl_client_on_sync") fn client_on_sync_at() -> std.ffi.CFn<fn(u64, u64, u32)>;
     @c_symbol("wl_ignore_signal") fn ignore_signal_at() -> std.ffi.CFn<fn(u64, u64)>;
+    @c_symbol("wl_close_file") fn close_file_at() -> std.ffi.CFn<fn(u64) -> u64>;
     @c_symbol("wl_server_on_client") fn server_on_client_at() -> std.ffi.CFn<fn(i32, u32, wayland.server.Client) -> i32>;
     @c_symbol("wl_server_on_connection") fn server_on_connection_at() -> std.ffi.CFn<fn(i32, u32, wayland.server.Display) -> i32>;
     @c_symbol("wl_server_on_terminate") fn server_on_terminate_at() -> std.ffi.CFn<fn(i32, u32, wayland.server.Display) -> i32>;

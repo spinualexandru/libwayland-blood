@@ -254,9 +254,15 @@ create_buffer(void)
 {
 	static const char picture[4096] = { 7 };
 	struct wl_buffer *buffer = NULL;
-	int fd = memfd_create("picture", MFD_CLOEXEC);
+	char path[300];
 
-	CHECK(fd >= 0 && write(fd, picture, sizeof picture) == sizeof picture);
+	/* The server looks more closely at a file on disk than at memory,
+	 * which is what the cursor theme shares. */
+	snprintf(path, sizeof path, "%s/picture-XXXXXX",
+		 getenv("XDG_RUNTIME_DIR"));
+	int fd = mkostemp(path, O_CLOEXEC);
+	CHECK(fd >= 0 && unlink(path) == 0);
+	CHECK(write(fd, picture, sizeof picture) == sizeof picture);
 	struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, sizeof picture);
 	if (pool) {
 		buffer = wl_shm_pool_create_buffer(pool, 0, 32, 32, 128,

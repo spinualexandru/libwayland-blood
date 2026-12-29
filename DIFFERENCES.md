@@ -40,12 +40,13 @@ The output for a valid protocol is the same, byte for byte. These things are dif
 
 ## Bugs of upstream that the port does not have
 
-The first seven are confirmed by a test that upstream's C fails and the port passes.
+The first eight are confirmed by a test that upstream's C fails and the port passes.
 
 | Bug | Test |
 | --- | --- |
 | A client can crash a compositor. If it makes a pool larger than its sealed file, reading the new part kills the compositor with SIGBUS, because upstream only looks at the size of the file when the pool is new. | [shm-test](tests/shm-test.c) |
 | If a client destroys a buffer that the compositor still holds, and then shrinks the file, the compositor reports the error through freed memory. | [shm-test](tests/shm-test.c) |
+| A client can freeze a compositor with a file on a file system that it serves itself through FUSE ([#593](https://gitlab.freedesktop.org/wayland/wayland/-/issues/593)), because whoever reads the file or closes it waits for the client. As shared memory, the port refuses such a file with `invalid_fd`. It also refuses one from a mount that neither side knows, which before Linux 5.8 is every file on a disk. | [fuse-test](tests/fuse-test.c) |
 | `wl_display_flush_clients` goes on with a freed client if a listener for the end of one client destroys the next. | [fixes-test](tests/fixes-test.c) |
 | `wl_resource_queue_event` sends up to three bytes of old memory after a text or an array. | [fixes-test](tests/fixes-test.c) |
 | A proxy is never freed if it is destroyed while an event that mentions it waits in a queue. | [fixes-test](tests/fixes-test.c) |

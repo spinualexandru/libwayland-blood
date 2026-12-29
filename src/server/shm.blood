@@ -114,6 +114,9 @@ priv fn ShmBuffer.drop(b: ShmBuffer, external: bool) needs { wayland.Native } {
 }
 
 /// Offers `wl_shm`, with which clients share pictures through memory. False means memory ran out.
+///
+/// A pool is refused if [[wayland.may_be_on_fuse]] is true for its file, because the client could make the
+/// program wait for that forever.
 pub fn Display.init_shm(d: Display) -> bool needs { wayland.Native } {
     let destroy = wayland.C.shm_on_destroy_at().raw()
     wayland.store(d.shm_handlers(), 0, wayland.C.shm_on_create_pool_at().raw())
@@ -158,6 +161,10 @@ pub fn on_destroy(client: Client, resource: Resource) {
 pub fn on_create_pool(client: Client, shm: Resource, id: u32, fd: i32, size: i32) {
     provide { std.Unsafe, wayland.C } {
         provide { wayland.Call } {
+            if wayland.may_be_on_fuse(fd, client.credentials().pid) {
+                post_error(shm, SHM_ERROR_INVALID_FD, c"fd %d may be on a FUSE file system", fd.to_u64())
+                return wayland.close_elsewhere(fd)
+            }
             create_pool(shm, id, fd, size)
             let _ = wayland.C.close(fd)
         }

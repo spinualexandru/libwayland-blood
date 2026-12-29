@@ -1,0 +1,25 @@
+namespace wayland
+
+// Files that a program does serve are in tests/fuse-test.c.
+test "nobody serves an ordinary file" {
+    provide { std.Unsafe, C } {
+        let pair = zalloc(8)
+        assert socketpair_cloexec(AF_UNIX, SOCK_STREAM, 0, pair) == 0
+        for fd in [
+            load<i32>(pair, 0),
+            load<i32>(pair, 4),
+            C.memfd_create(c"memory", 0),
+            C.eventfd(0, 0),
+            C.open_path("/proc/self/exe\0", 0, 0),
+            C.open_path("/dev/null\0", 0, 0),
+        ] {
+            assert fd >= 0 && !may_be_on_fuse(fd)
+            close_received(fd)
+            // It is closed when that returns, as no other thread does it.
+            assert C.fcntl(fd, F_GETFD, 0) == -1
+        }
+        C.free(pair)
+        // This is no descriptor, so nothing is known about it.
+        assert may_be_on_fuse(-1)
+    }
+}

@@ -444,7 +444,7 @@ pub fn Closure.destroy(c: Closure) needs { std.Unsafe, C } {
     let s = c.signature()
     if s.fds != 0 {
         for i in 0..s.count {
-            if s.types[i] == .Fd && c.arg(i).int() != -1 { let _ = C.close(c.arg(i).int()) }
+            if s.types[i] == .Fd && c.arg(i).int() != -1 { close_received(c.arg(i).int()) }
         }
     }
     C.free(c.at)
