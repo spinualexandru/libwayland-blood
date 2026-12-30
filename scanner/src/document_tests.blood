@@ -45,6 +45,7 @@ test "files can have other encodings" {
     assert outline(b"\xFE\xFF\0<\0a\0/\0>") == "<a:1></a>"
     assert outline(b"\xFF\xFE<\0a\0/\0>\0") == "<a:1></a>"
     assert complaint_about("<?xml version='1.0' encoding='foo'?><a/>") == "Error parsing XML at line 1 col 30: unknown encoding"
+    assert complaint_about(b"\xEF\xBB\xBF<?xml?><a/>").ends_with("XML declaration not well-formed")
 }
 
 test "damaged files fail where expat says they do" {
@@ -71,6 +72,9 @@ test "damaged files fail where expat says they do" {
         ("< a/>", "1 col 1", BAD_TOKEN)
         ("<a/ >", "1 col 3", BAD_TOKEN)
         ("\n<?xml version='1.0'?><a/>", "2 col 0", "XML or text declaration not at start of entity")
+        ("<a/><?xml version='1.0'?>", "1 col 4", "junk after document element")
+        ("<a><?xml version='1.0'", "1 col 3", "unclosed token")
+        ("<?XML version='1.0'?><a/>", "1 col 5", BAD_TOKEN)
         ("<?xml encoding='UTF-8'?><a/>", "1 col 6", "XML declaration not well-formed")
         ("<!DOCTYPE a><!DOCTYPE a><a/>", "1 col 12", "syntax error")
     ] {

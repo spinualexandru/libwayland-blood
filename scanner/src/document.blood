@@ -208,14 +208,7 @@ priv fn Reader.take(mut r: Reader, token: xml.Token) fails { Problem } {
             if r.finished || r.has_doctype || !token.qualified(r.source).eq("DOCTYPE") { fail r.misplaced(token.start) }
             r.has_doctype = true
         },
-        .Pi => {
-            let target = std.text.from_utf8_lossy(token.qualified(r.source))
-            if target != "xml" && target.eq_ignore_ascii_case("xml") { fail r.wrong(token.name_end, BAD_TOKEN) }
-            if target == "xml" && token.start > 0 {
-                fail r.wrong(token.start, "XML or text declaration not at start of entity")
-            }
-        },
-        .Comment => {},
+        .Pi | .Comment => {},
     }
 }
 
@@ -308,10 +301,28 @@ priv fn Reader.misplaced(r: Reader, at: u64) -> Problem {
     r.wrong(at, if r.finished { "junk after document element" } else { "syntax error" })
 }
 
+/// The problem with the processing instruction at `start`, which is called `xml` in some spelling.
+/// Only the declaration at the start of a file can have that name, so the tokenizer refuses it.
+priv fn Reader.reserved(r: Reader, start: u64) -> Problem {
+    let source = r.source.view_of()
+    let name_end = start + 5
+    if !source[start + 2..name_end].eq("xml") { return r.wrong(name_end, BAD_TOKEN) }
+    let end = std.bytes.find(source, name_end, source.len(), "?>")
+    if end == source.len() { return r.wrong(start, "unclosed token") }
+    // At the start of the file, the tokenizer only refuses `<?xml?>`.
+    if start == 0 { return r.wrong(name_end, BAD_DECLARATION) }
+    if r.finished { return r.misplaced(start) }
+    r.wrong(start, "XML or text declaration not at start of entity")
+}
+
 /// What expat says when the tokenizer gives up on the token at `start`.
 priv fn Reader.broken(r: Reader, start: u64, e: xml.Error) -> Problem {
     let source = r.source.view_of()
     match e {
+        // A name can start with an `x`, so it is the whole name that is refused here.
+        .Malformed { at, fault: .InvalidPi } if at == start + 2 && (source[at] == 'x' || source[at] == 'X') => {
+            r.reserved(start)
+        },
         .Malformed { at, fault } => {
             // The tokenizer leaves references alone, so there can be a bad one before this.
             if r.is_tag(start) {

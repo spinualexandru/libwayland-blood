@@ -1,6 +1,6 @@
 # libwayland-blood
 
-A Blood 0.0.26 port of [libwayland 1.26.90](https://gitlab.freedesktop.org/wayland/wayland/-/tree/f2ecaa61a3a82944ae069de5413104ab7ba2109f) for Linux: the client, server, cursor and EGL libraries, and `wayland-scanner`.
+A Blood 0.0.27 port of [libwayland 1.26.90](https://gitlab.freedesktop.org/wayland/wayland/-/tree/f2ecaa61a3a82944ae069de5413104ab7ba2109f) for Linux: the client, server, cursor and EGL libraries, and `wayland-scanner`.
 
 - **C programs** run on it without being compiled again. `make` builds shared libraries with upstream's names, symbols and struct layouts. Weston, GTK 3, GTK 4 and upstream's own test programs work with them.
 - **Blood programs** use the `wayland` package. It has upstream's functions as methods, and `wayland-scanner` can write typed Blood code for any protocol.
@@ -14,7 +14,7 @@ The libraries depend on the C library only. Upstream also needs libffi, and expa
 
 ![Rings around a mouse pointer, drawn by the window example](examples/media/rings.png)
 
-Install [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), Clang 16 or newer, a C compiler and Make. If you already have Blood, `blood toolchain install 0.0.26` installs the version pinned in [workspace.blood](workspace.blood). On Ubuntu:
+Install [Blood 0.0.27](https://github.com/anomalyco/blood/releases/tag/v0.0.27), Clang 16 or newer, a C compiler and Make. If you already have Blood, `blood toolchain install 0.0.27` installs the version pinned in [workspace.blood](workspace.blood). On Ubuntu:
 
 ```sh
 sudo apt-get install build-essential clang
@@ -72,7 +72,7 @@ Blood only lets packages of your own workspace follow raw addresses, so this can
 
 ```blood
 // workspace.blood
-Workspace { members: ["app", "libwayland-blood"], toolchain: "0.0.26" }
+Workspace { members: ["app", "libwayland-blood"], toolchain: "0.0.27" }
 ```
 
 ```blood
